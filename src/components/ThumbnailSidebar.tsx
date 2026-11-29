@@ -15,6 +15,8 @@ interface ThumbnailSidebarProps {
   onRotatePage: (pageId: string, delta: number) => void;
   onDeletePage: (pageId: string) => void;
   onOpenSiblingFile: (path: string) => void;
+  onPageContextMenu: (e: React.MouseEvent, index: number) => void;
+  onSiblingContextMenu: (e: React.MouseEvent, file: SiblingFile) => void;
 }
 
 interface PointerDragState {
@@ -38,6 +40,8 @@ export const ThumbnailSidebar: React.FC<ThumbnailSidebarProps> = ({
   onRotatePage,
   onDeletePage,
   onOpenSiblingFile,
+  onPageContextMenu,
+  onSiblingContextMenu,
 }) => {
   const [tab, setTab] = useState<"pages" | "folder">("pages");
   const [dragState, setDragState] = useState<PointerDragState | null>(null);
@@ -229,6 +233,7 @@ export const ThumbnailSidebar: React.FC<ThumbnailSidebarProps> = ({
                   else itemRefs.current.delete(page.id);
                 }}
                 onPointerDown={(e) => handlePointerDown(e, page, index)}
+                onContextMenu={(e) => onPageContextMenu(e, index)}
                 onClick={(e) => {
                   if (justDraggedRef.current) return;
                   onSelectPage(index, e);
@@ -342,6 +347,7 @@ export const ThumbnailSidebar: React.FC<ThumbnailSidebarProps> = ({
                   key={file.path}
                   type="button"
                   onClick={() => onOpenSiblingFile(file.path)}
+                  onContextMenu={(e) => onSiblingContextMenu(e, file)}
                   className={`w-full text-left px-2.5 py-2 rounded-md transition-colors cursor-pointer ${
                     isActive
                       ? "bg-sky-500/20 text-sky-200 ring-1 ring-sky-500/40"

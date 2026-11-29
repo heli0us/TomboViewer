@@ -3,11 +3,36 @@ import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import {
+  ArrowDownToLine,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpToLine,
+  BookOpen,
+  Copy,
+  FilePlus2,
+  FolderOpen,
+  LayoutGrid,
+  Maximize2,
+  Printer,
+  RotateCcw,
+  RotateCw,
+  Scissors,
+  Square,
+  Trash2,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import {
   api,
   pickOpenTiffFiles,
   pickOutputDirectory,
   pickSaveTiffPath,
 } from "./api";
+import {
+  ContextMenu,
+  type ContextMenuItem,
+  type ContextMenuState,
+} from "./components/ContextMenu";
 import { EmptyState } from "./components/EmptyState";
 import { GridEditor } from "./components/GridEditor";
 import { InspectorPanel } from "./components/InspectorPanel";
@@ -28,6 +53,7 @@ import type {
   DocumentSnapshot,
   ExportCompression,
   ReadingDirection,
+  SiblingFile,
   ThemeMode,
   ToastMessage,
   ViewMode,
@@ -65,8 +91,9 @@ export default function App() {
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [activePrintJob, setActivePrintJob] = useState<PreparedPrintJob | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
-  const [appVersion, setAppVersion] = useState("0.1.2");
+  const [appVersion, setAppVersion] = useState("1.0.0");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
@@ -170,6 +197,24 @@ export default function App() {
       runUpdateCheck(false);
     }
   }, [availableUpdate, runUpdateCheck]);
+
+  // アプリ全体のブラウザ標準右クリックメニューを抑止（入力欄のみ許可）
+  useEffect(() => {
+    const onGlobalContextMenu = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+    };
+    window.addEventListener("contextmenu", onGlobalContextMenu);
+    return () => window.removeEventListener("contextmenu", onGlobalContextMenu);
+  }, []);
 
   // ドキュメント更新時の選択・インデックス整合を保つヘルパー
   const applySnapshot = useCallback(
@@ -496,6 +541,20 @@ export default function App() {
     }
   }, [orderedSelectedIds, applySnapshot, currentIndex, pushToast]);
 
+  const handleDuplicateIds = useCallback(
+    async (pageIds: string[]) => {
+      if (pageIds.length === 0) return;
+      try {
+        const snap = await api.duplicatePages(pageIds);
+        applySnapshot(snap, currentIndex + 1, false);
+        pushToast("info", `${pageIds.length} ページを複製しました`);
+      } catch (err) {
+        pushToast("error", String(err));
+      }
+    },
+    [applySnapshot, currentIndex, pushToast]
+  );
+
   const handleDelete = useCallback(
     async (pageIds: string[]) => {
       if (pageIds.length === 0) return;
@@ -576,15 +635,15 @@ export default function App() {
     [doc, applySnapshot, currentIndex, pushToast]
   );
 
-  const handleExtractSelected = useCallback(
-    async (compression: ExportCompression = "deflate") => {
-      if (orderedSelectedIds.length === 0) return;
+  const handleExtractIds = useCallback(
+    async (pageIds: string[], compression: ExportCompression = "deflate") => {
+      if (pageIds.length === 0) return;
       const base = (doc?.fileName ?? "extracted").replace(/\.(tiff?|TIFF?)$/, "");
       const dest = await pickSaveTiffPath(`${base}_extracted.tif`);
       if (!dest) return;
       try {
         setIsBusy(true);
-        const res = await api.exportSelectedPages(orderedSelectedIds, dest, compression);
+        const res = await api.exportSelectedPages(pageIds, dest, compression);
         pushToast(
           "success",
           `${res.totalPagesWritten} ページを抽出保存しました (${res.elapsedMs}ms)`
@@ -595,7 +654,350 @@ export default function App() {
         setIsBusy(false);
       }
     },
-    [orderedSelectedIds, doc, pushToast]
+    [doc, pushToast]
+  );
+
+  const handleExtractSelected = useCallback(
+    async (compression: ExportCompression = "deflate") => {
+      await handleExtractIds(orderedSelectedIds, compression);
+    },
+    [orderedSelectedIds, handleExtractIds]
+  );
+
+  const handleMergeSpecificPaths = useCallback(
+    async (paths: string[], insertIndex?: number | null) => {
+      if (paths.length === 0) return;
+      try {
+        setIsBusy(true);
+        const beforeCount = docRef.current?.pages.length ?? 0;
+        const snap = await api.mergeFiles(paths, insertIndex ?? null);
+        const added = snap.pages.length - beforeCount;
+        applySnapshot(snap, insertIndex ?? beforeCount);
+        pushToast(
+          "success",
+          `${added} ページを結合しました（合計 ${snap.pages.length} ページ）`
+        );
+      } catch (err) {
+        pushToast("error", String(err));
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [applySnapshot, pushToast]
+  );
+
+  // 右クリックメニュー: ページサムネイル・一覧・見開き用
+  const handlePageContextMenu = useCallback(
+    (e: React.MouseEvent, index: number) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const target = pages[index];
+      if (!target) return;
+
+      // 未選択ページを右クリックした場合はそのページを選択、既に選択済みなら複数選択を維持
+      let targetIds: string[];
+      if (selectedIds.has(target.id)) {
+        targetIds = pages.filter((p) => selectedIds.has(p.id)).map((p) => p.id);
+      } else {
+        setSelectedIds(new Set([target.id]));
+        setCurrentIndex(index);
+        setLastClickedIndex(index);
+        targetIds = [target.id];
+      }
+
+      const count = targetIds.length;
+      const labelPrefix = count > 1 ? `選択中の ${count} ページ` : `P.${index + 1}`;
+      const targetIndices = targetIds
+        .map((id) => pages.findIndex((p) => p.id === id))
+        .filter((i) => i >= 0);
+      const minIdx = Math.min(...targetIndices);
+      const maxIdx = Math.max(...targetIndices);
+
+      const items: ContextMenuItem[] = [
+        { type: "label", id: "lbl", text: labelPrefix },
+      ];
+
+      if (viewMode === "grid") {
+        items.push({
+          id: "open-single",
+          label: "単頁モードで拡大表示",
+          icon: <Maximize2 className="w-3.5 h-3.5" />,
+          onSelect: () => {
+            goToIndex(index);
+            setViewMode("single");
+          },
+        });
+        items.push({ type: "separator", id: "sep-view" });
+      }
+
+      items.push(
+        {
+          id: "rot-cw",
+          label: "右へ 90° 回転",
+          shortcut: "R",
+          icon: <RotateCw className="w-3.5 h-3.5" />,
+          onSelect: () => handleRotate(targetIds, 90),
+        },
+        {
+          id: "rot-ccw",
+          label: "左へ 90° 回転",
+          shortcut: "L",
+          icon: <RotateCcw className="w-3.5 h-3.5" />,
+          onSelect: () => handleRotate(targetIds, -90),
+        },
+        {
+          id: "rot-180",
+          label: "180° 反転",
+          icon: <RotateCw className="w-3.5 h-3.5" />,
+          onSelect: () => handleRotate(targetIds, 180),
+        },
+        { type: "separator", id: "sep-move" },
+        {
+          id: "move-prev",
+          label: "1つ前へ移動",
+          shortcut: "Alt+←",
+          icon: <ArrowLeft className="w-3.5 h-3.5" />,
+          disabled: minIdx <= 0,
+          onSelect: () => handleMovePages(targetIds, Math.max(0, minIdx - 1)),
+        },
+        {
+          id: "move-next",
+          label: "1つ後ろへ移動",
+          shortcut: "Alt+→",
+          icon: <ArrowRight className="w-3.5 h-3.5" />,
+          disabled: maxIdx >= pages.length - 1,
+          onSelect: () => handleMovePages(targetIds, Math.min(pages.length, maxIdx + 2)),
+        },
+        {
+          id: "move-start",
+          label: "先頭へ移動",
+          shortcut: "Alt+Home",
+          icon: <ArrowUpToLine className="w-3.5 h-3.5" />,
+          disabled: minIdx <= 0,
+          onSelect: () => handleMovePages(targetIds, 0),
+        },
+        {
+          id: "move-end",
+          label: "末尾へ移動",
+          shortcut: "Alt+End",
+          icon: <ArrowDownToLine className="w-3.5 h-3.5" />,
+          disabled: maxIdx >= pages.length - 1,
+          onSelect: () => handleMovePages(targetIds, pages.length),
+        },
+        { type: "separator", id: "sep-ops" },
+        {
+          id: "duplicate",
+          label: count > 1 ? `${count} ページを複製` : "ページを複製",
+          shortcut: "D",
+          icon: <Copy className="w-3.5 h-3.5" />,
+          onSelect: () => handleDuplicateIds(targetIds),
+        },
+        {
+          id: "insert-after",
+          label: `P.${index + 1} の後に別TIFFを挿入結合...`,
+          icon: <FilePlus2 className="w-3.5 h-3.5 text-emerald-400" />,
+          onSelect: () => handleMergeFiles(index + 1),
+        },
+        {
+          id: "extract",
+          label: count > 1 ? `選択 ${count} 頁を新規TIFFへ抽出...` : "この頁を新規TIFFへ抽出...",
+          icon: <Scissors className="w-3.5 h-3.5 text-amber-400" />,
+          onSelect: () => handleExtractIds(targetIds, "deflate"),
+        },
+        {
+          id: "split-modal",
+          label: "分割メニューを開く...",
+          shortcut: "⇧⌘S",
+          icon: <Scissors className="w-3.5 h-3.5" />,
+          onSelect: () => {
+            setCurrentIndex(index);
+            setShowSplitModal(true);
+          },
+        },
+        {
+          id: "print",
+          label: "印刷 / PDF保存...",
+          shortcut: "⌘P",
+          icon: <Printer className="w-3.5 h-3.5 text-sky-400" />,
+          onSelect: () => setShowPrintModal(true),
+        },
+        { type: "separator", id: "sep-del" },
+        {
+          id: "delete",
+          label: count > 1 ? `選択 ${count} ページを削除` : "このページを削除",
+          shortcut: "Del",
+          icon: <Trash2 className="w-3.5 h-3.5" />,
+          danger: true,
+          onSelect: () => handleDelete(targetIds),
+        }
+      );
+
+      setContextMenu({ x: e.clientX, y: e.clientY, items });
+    },
+    [
+      pages,
+      selectedIds,
+      viewMode,
+      goToIndex,
+      handleRotate,
+      handleMovePages,
+      handleDuplicateIds,
+      handleMergeFiles,
+      handleExtractIds,
+      handleDelete,
+    ]
+  );
+
+  // 右クリックメニュー: 単頁メインビューアー用
+  const handleViewerContextMenu = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!currentPage) return;
+
+      const items: ContextMenuItem[] = [
+        { type: "label", id: "v-lbl", text: `ビューアー (P.${currentIndex + 1} / ${pages.length})` },
+        {
+          id: "v-prev",
+          label: "前のページ",
+          shortcut: "←",
+          icon: <ArrowLeft className="w-3.5 h-3.5" />,
+          disabled: currentIndex <= 0,
+          onSelect: handlePrevPage,
+        },
+        {
+          id: "v-next",
+          label: "次のページ",
+          shortcut: "→",
+          icon: <ArrowRight className="w-3.5 h-3.5" />,
+          disabled: currentIndex >= pages.length - 1,
+          onSelect: handleNextPage,
+        },
+        { type: "separator", id: "v-sep1" },
+        {
+          id: "v-fit",
+          label: "画面全体にフィット",
+          shortcut: "0",
+          icon: <Maximize2 className="w-3.5 h-3.5" />,
+          onSelect: () => setZoomMode("fit"),
+        },
+        {
+          id: "v-width",
+          label: "横幅に合わせる",
+          shortcut: "W",
+          icon: <Square className="w-3.5 h-3.5" />,
+          onSelect: () => setZoomMode("width"),
+        },
+        {
+          id: "v-zoom-in",
+          label: "拡大",
+          shortcut: "+",
+          icon: <ZoomIn className="w-3.5 h-3.5" />,
+          onSelect: () => {
+            setZoomMode("custom");
+            setZoomScale((s) => Math.min(8, s * 1.25));
+          },
+        },
+        {
+          id: "v-zoom-out",
+          label: "縮小",
+          shortcut: "-",
+          icon: <ZoomOut className="w-3.5 h-3.5" />,
+          onSelect: () => {
+            setZoomMode("custom");
+            setZoomScale((s) => Math.max(0.15, s / 1.25));
+          },
+        },
+        { type: "separator", id: "v-sep2" },
+        {
+          id: "v-spread",
+          label: "見開きモードへ切替",
+          shortcut: "2",
+          icon: <BookOpen className="w-3.5 h-3.5" />,
+          onSelect: () => setViewMode("spread"),
+        },
+        {
+          id: "v-grid",
+          label: "一覧編集モードへ切替",
+          shortcut: "3",
+          icon: <LayoutGrid className="w-3.5 h-3.5" />,
+          onSelect: () => setViewMode("grid"),
+        },
+        { type: "separator", id: "v-sep3" },
+        {
+          id: "v-rot-cw",
+          label: "右へ 90° 回転",
+          shortcut: "R",
+          icon: <RotateCw className="w-3.5 h-3.5" />,
+          onSelect: () => handleRotate([currentPage.id], 90),
+        },
+        {
+          id: "v-rot-ccw",
+          label: "左へ 90° 回転",
+          shortcut: "L",
+          icon: <RotateCcw className="w-3.5 h-3.5" />,
+          onSelect: () => handleRotate([currentPage.id], -90),
+        },
+        {
+          id: "v-print",
+          label: "印刷 / PDF保存...",
+          shortcut: "⌘P",
+          icon: <Printer className="w-3.5 h-3.5 text-sky-400" />,
+          onSelect: () => setShowPrintModal(true),
+        },
+        { type: "separator", id: "v-sep4" },
+        {
+          id: "v-del",
+          label: "このページを削除",
+          shortcut: "Del",
+          icon: <Trash2 className="w-3.5 h-3.5" />,
+          danger: true,
+          onSelect: () => handleDelete([currentPage.id]),
+        },
+      ];
+
+      setContextMenu({ x: e.clientX, y: e.clientY, items });
+    },
+    [
+      currentPage,
+      currentIndex,
+      pages.length,
+      handlePrevPage,
+      handleNextPage,
+      handleRotate,
+      handleDelete,
+    ]
+  );
+
+  // 右クリックメニュー: 同一フォルダ内TIFFファイル一覧用
+  const handleSiblingContextMenu = useCallback(
+    (e: React.MouseEvent, file: SiblingFile) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const items: ContextMenuItem[] = [
+        { type: "label", id: "f-lbl", text: file.name },
+        {
+          id: "f-open",
+          label: "このファイルを開く",
+          icon: <FolderOpen className="w-3.5 h-3.5 text-sky-400" />,
+          onSelect: () => handleOpenSinglePath(file.path),
+        },
+        {
+          id: "f-merge-end",
+          label: "現在のTIFFの末尾へ結合",
+          icon: <FilePlus2 className="w-3.5 h-3.5 text-emerald-400" />,
+          onSelect: () => handleMergeSpecificPaths([file.path], null),
+        },
+        {
+          id: "f-merge-after",
+          label: `現在頁 (P.${currentIndex + 1}) の直後に挿入結合`,
+          icon: <FilePlus2 className="w-3.5 h-3.5 text-emerald-400" />,
+          onSelect: () => handleMergeSpecificPaths([file.path], currentIndex + 1),
+        },
+      ];
+      setContextMenu({ x: e.clientX, y: e.clientY, items });
+    },
+    [currentIndex, handleOpenSinglePath, handleMergeSpecificPaths]
   );
 
   const handleSplitAt = useCallback(
@@ -952,6 +1354,8 @@ export default function App() {
                 onRotatePage={(id, delta) => handleRotate([id], delta)}
                 onDeletePage={(id) => handleDelete([id])}
                 onOpenSiblingFile={handleOpenSinglePath}
+                onPageContextMenu={handlePageContextMenu}
+                onSiblingContextMenu={handleSiblingContextMenu}
               />
             )}
 
@@ -969,6 +1373,7 @@ export default function App() {
                 }}
                 onPrevPage={handlePrevPage}
                 onNextPage={handleNextPage}
+                onContextMenu={handleViewerContextMenu}
               />
             )}
 
@@ -983,6 +1388,7 @@ export default function App() {
                 onSelectIndex={goToIndex}
                 onPrevSpread={handlePrevPage}
                 onNextSpread={handleNextPage}
+                onPageContextMenu={handlePageContextMenu}
               />
             )}
 
@@ -1005,6 +1411,7 @@ export default function App() {
                 onDeleteSelected={() => handleDelete(orderedSelectedIds)}
                 onExtractSelected={() => handleExtractSelected("deflate")}
                 onMergeAt={(insertIdx) => handleMergeFiles(insertIdx)}
+                onPageContextMenu={handlePageContextMenu}
               />
             )}
 
@@ -1119,6 +1526,9 @@ export default function App() {
           onClose={() => setShowUpdateModal(false)}
         />
       )}
+
+      {/* ネイティブ風カスタム右クリックメニュー */}
+      <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
     </div>
 
     {/* 印刷時のみ表示される専用マルチページシート */}

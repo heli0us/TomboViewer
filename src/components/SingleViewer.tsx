@@ -12,6 +12,7 @@ interface SingleViewerProps {
   onChangeZoom: (mode: ZoomMode, scale?: number) => void;
   onPrevPage: () => void;
   onNextPage: () => void;
+  onContextMenu: (e: React.MouseEvent) => void;
 }
 
 export const SingleViewer: React.FC<SingleViewerProps> = ({
@@ -23,6 +24,7 @@ export const SingleViewer: React.FC<SingleViewerProps> = ({
   onChangeZoom,
   onPrevPage,
   onNextPage,
+  onContextMenu,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 900, height: 700 });
@@ -138,6 +140,7 @@ export const SingleViewer: React.FC<SingleViewerProps> = ({
       onMouseUp={handleMouseUp}
       onMouseLeave={handleMouseUp}
       onDoubleClick={handleDoubleClick}
+      onContextMenu={onContextMenu}
       className={`relative flex-1 overflow-hidden viewer-canvas-bg flex items-center justify-center ${
         canPan ? (isDragging ? "cursor-grabbing" : "cursor-grab") : "cursor-default"
       }`}

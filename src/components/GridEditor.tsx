@@ -30,6 +30,7 @@ interface GridEditorProps {
   onDeleteSelected: () => void;
   onExtractSelected: () => void;
   onMergeAt: (insertIndex: number) => void;
+  onPageContextMenu: (e: React.MouseEvent, index: number) => void;
 }
 
 interface GridDragState {
@@ -56,6 +57,7 @@ export const GridEditor: React.FC<GridEditorProps> = ({
   onDeleteSelected,
   onExtractSelected,
   onMergeAt,
+  onPageContextMenu,
 }) => {
   const [cardWidth, setCardWidth] = useState(190);
   const [dragState, setDragState] = useState<GridDragState | null>(null);
@@ -263,6 +265,7 @@ export const GridEditor: React.FC<GridEditorProps> = ({
                   else cardRefs.current.delete(page.id);
                 }}
                 onPointerDown={(e) => handlePointerDown(e, page, index)}
+                onContextMenu={(e) => onPageContextMenu(e, index)}
                 onClick={(e) => {
                   if (justDraggedRef.current) return;
                   onSelectPage(index, e);

@@ -1,6 +1,6 @@
 [package]
 name = "tombo-viewer"
-version = "0.1.2"
+version = "1.0.0"
 description = "超高速マルチページTIFFビューワー＆エディター"
 authors = ["TomboViewer"]
 edition = "2021"

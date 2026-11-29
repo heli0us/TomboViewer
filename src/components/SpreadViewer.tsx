@@ -13,6 +13,7 @@ interface SpreadViewerProps {
   onSelectIndex: (idx: number) => void;
   onPrevSpread: () => void;
   onNextSpread: () => void;
+  onPageContextMenu: (e: React.MouseEvent, index: number) => void;
 }
 
 export const SpreadViewer: React.FC<SpreadViewerProps> = ({
@@ -25,6 +26,7 @@ export const SpreadViewer: React.FC<SpreadViewerProps> = ({
   onSelectIndex,
   onPrevSpread,
   onNextSpread,
+  onPageContextMenu,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 1000, height: 700 });
@@ -126,6 +128,7 @@ export const SpreadViewer: React.FC<SpreadViewerProps> = ({
             <div
               key={p.id}
               onClick={() => onSelectIndex(idx)}
+              onContextMenu={(e) => onPageContextMenu(e, idx)}
               className={`relative cursor-pointer transition-all rounded-[3px] ${
                 isCurrent ? "ring-2 ring-sky-400/90" : "ring-1 ring-white/10 hover:ring-white/30"
               }`}
