@@ -68,6 +68,35 @@ jobs:
             - **Windows (64-bit)**: `*_x64-setup.exe` / `*_x64_en-US.msi`
 
             アプリ内からの自動アップデートにも対応しています（`latest.json` 配信）。
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+  finalize-release:
+    name: Publish Release (after all platforms succeed)
+    needs: publish-tauri
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish draft release
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const releases = await github.rest.repos.listReleases({ owner, repo, per_page: 20 });
+            const tagName = context.ref.startsWith('refs/tags/')
+              ? context.ref.replace('refs/tags/', '')
+              : null;
+            const draft = releases.data.find(
+              (r) => r.draft && (!tagName || r.tag_name === tagName)
+            );
+            if (!draft) {
+              core.info('公開対象の下書きリリースが見つかりませんでした。');
+              return;
+            }
+            await github.rest.repos.updateRelease({
+              owner,
+              repo,
+              release_id: draft.id,
+              draft: false,
+            });
+            core.info(`リリース ${draft.tag_name} を全OSビルド完了後に公開しました！`);

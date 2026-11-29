@@ -193,8 +193,13 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   TomboViewer v{currentVersion} は最新です
                 </div>
                 {checkError && (
-                  <div className="mt-1 w-full rounded-lg bg-zinc-950 border border-zinc-800 p-2.5 text-[11px] text-zinc-400 text-left break-all">
-                    確認詳細: {checkError}
+                  <div className="mt-1 w-full rounded-lg bg-zinc-950 border border-zinc-800 p-2.5 text-[11px] text-zinc-400 text-left break-all space-y-1">
+                    {checkError.includes("fallback platforms") ? (
+                      <div className="text-amber-300 font-medium">
+                        お使いのOS向けパッケージがまだビルド・公開処理中です。数分後に「再確認」をお試しください。
+                      </div>
+                    ) : null}
+                    <div>確認詳細: {checkError}</div>
                   </div>
                 )}
               </div>
