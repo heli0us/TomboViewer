@@ -66,7 +66,7 @@ export default function App() {
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [activePrintJob, setActivePrintJob] = useState<PreparedPrintJob | null>(null);
 
-  const [appVersion, setAppVersion] = useState("0.1.0");
+  const [appVersion, setAppVersion] = useState("0.1.1");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
@@ -444,6 +444,34 @@ export default function App() {
     [applySnapshot, currentIndex, pushToast]
   );
 
+  /** 選択中ページ群を1つ前 / 1つ後ろ / 先頭 / 末尾へ移動 */
+  const handleShiftSelected = useCallback(
+    async (direction: -1 | 1 | "start" | "end") => {
+      if (orderedSelectedIds.length === 0 || pages.length < 2) return;
+      const indices = orderedSelectedIds
+        .map((id) => pages.findIndex((p) => p.id === id))
+        .filter((i) => i >= 0);
+      if (indices.length === 0) return;
+
+      let targetIndex: number;
+      if (direction === "start") {
+        targetIndex = 0;
+      } else if (direction === "end") {
+        targetIndex = pages.length;
+      } else if (direction === -1) {
+        const minIdx = Math.min(...indices);
+        if (minIdx === 0) return;
+        targetIndex = minIdx - 1;
+      } else {
+        const maxIdx = Math.max(...indices);
+        if (maxIdx >= pages.length - 1) return;
+        targetIndex = maxIdx + 2;
+      }
+      await handleMovePages(orderedSelectedIds, targetIndex);
+    },
+    [orderedSelectedIds, pages, handleMovePages]
+  );
+
   const handleRotate = useCallback(
     async (pageIds: string[], delta: number) => {
       if (pageIds.length === 0) return;
@@ -728,6 +756,30 @@ export default function App() {
 
       if (pages.length === 0) return;
 
+      // Alt/Option + 矢印 / Home / End で選択ページを並び替え移動
+      if (e.altKey && !mod) {
+        if (key === "arrowleft" || key === "arrowup") {
+          e.preventDefault();
+          handleShiftSelected(-1);
+          return;
+        }
+        if (key === "arrowright" || key === "arrowdown") {
+          e.preventDefault();
+          handleShiftSelected(1);
+          return;
+        }
+        if (key === "home") {
+          e.preventDefault();
+          handleShiftSelected("start");
+          return;
+        }
+        if (key === "end") {
+          e.preventDefault();
+          handleShiftSelected("end");
+          return;
+        }
+      }
+
       switch (key) {
         case "arrowright":
         case "arrowdown":
@@ -820,6 +872,7 @@ export default function App() {
     handleNextPage,
     handlePrevPage,
     goToIndex,
+    handleShiftSelected,
     handleRotate,
     handleDuplicateSelected,
     handleDelete,
@@ -946,6 +999,7 @@ export default function App() {
                 }}
                 onSelectPreset={handleSelectPreset}
                 onMovePages={handleMovePages}
+                onShiftSelected={(delta) => handleShiftSelected(delta)}
                 onRotateSelected={(delta) => handleRotate(orderedSelectedIds, delta)}
                 onDuplicateSelected={handleDuplicateSelected}
                 onDeleteSelected={() => handleDelete(orderedSelectedIds)}
@@ -962,6 +1016,7 @@ export default function App() {
                 pageIndex={currentIndex}
                 selectedCount={orderedSelectedIds.length}
                 onJumpToPage={goToIndex}
+                onShiftSelected={(delta) => handleShiftSelected(delta)}
                 onRotateRight={() => handleRotate(orderedSelectedIds, 90)}
                 onOpenSplitModal={() => setShowSplitModal(true)}
                 onDeleteSelected={() => handleDelete(orderedSelectedIds)}

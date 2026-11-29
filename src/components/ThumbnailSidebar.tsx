@@ -17,6 +17,15 @@ interface ThumbnailSidebarProps {
   onOpenSiblingFile: (path: string) => void;
 }
 
+interface PointerDragState {
+  ids: string[];
+  leadPage: PageItem;
+  leadNumber: number;
+  x: number;
+  y: number;
+  dropIndex: number;
+}
+
 export const ThumbnailSidebar: React.FC<ThumbnailSidebarProps> = ({
   pages,
   currentIndex,
@@ -31,51 +40,138 @@ export const ThumbnailSidebar: React.FC<ThumbnailSidebarProps> = ({
   onOpenSiblingFile,
 }) => {
   const [tab, setTab] = useState<"pages" | "folder">("pages");
-  const [draggingIds, setDraggingIds] = useState<string[]>([]);
-  const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
-  const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const [dragState, setDragState] = useState<PointerDragState | null>(null);
 
-  // 現在ページが変更されたらサムネイルをスムーズに可視範囲内へスクロール
+  const listRef = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const justDraggedRef = useRef(false);
+  const pagesRef = useRef(pages);
+  pagesRef.current = pages;
+  const onMovePagesRef = useRef(onMovePages);
+  onMovePagesRef.current = onMovePages;
+
+  // 現在ページが変更されたらサムネイルを可視範囲内へスクロール（ドラッグ中は抑止）
   useEffect(() => {
-    if (tab !== "pages") return;
+    if (tab !== "pages" || dragState) return;
     const current = pages[currentIndex];
     if (!current) return;
     const el = itemRefs.current.get(current.id);
     if (el) {
       el.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }
-  }, [currentIndex, pages, tab]);
+  }, [currentIndex, pages, tab, dragState]);
 
-  const handleDragStart = (e: React.DragEvent, page: PageItem) => {
+  /** ポインターY座標から最も近い挿入境界インデックス (0..=pages.length) を計算 */
+  const computeDropIndex = (clientY: number): number => {
+    const list = pagesRef.current;
+    for (let i = 0; i < list.length; i++) {
+      const el = itemRefs.current.get(list[i].id);
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (clientY < rect.top + rect.height / 2) {
+        return i;
+      }
+    }
+    return list.length;
+  };
+
+  /** HTML5 draggable に依存せず Tauri の外部ファイルドロップと完全両立する Pointer D&D */
+  const handlePointerDown = (
+    e: React.PointerEvent,
+    page: PageItem,
+    index: number
+  ) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest("button")) return;
+
+    const startX = e.clientX;
+    const startY = e.clientY;
     const ids = selectedIds.has(page.id)
       ? pages.filter((p) => selectedIds.has(p.id)).map((p) => p.id)
       : [page.id];
-    setDraggingIds(ids);
-    e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData("application/x-tombo-pages", JSON.stringify(ids));
-  };
 
-  const handleDragOver = (e: React.DragEvent, index: number) => {
-    if (!draggingIds.length) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const after = e.clientY > rect.top + rect.height / 2;
-    setDropTargetIndex(after ? index + 1 : index);
-  };
+    let active = false;
+    let latestDrop = index;
+    let scrollRaf = 0;
+    let pointerY = startY;
 
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    if (draggingIds.length > 0 && dropTargetIndex !== null) {
-      onMovePages(draggingIds, dropTargetIndex);
-    }
-    setDraggingIds([]);
-    setDropTargetIndex(null);
-  };
+    const autoScroll = () => {
+      if (!active) return;
+      const container = listRef.current;
+      if (container) {
+        const rect = container.getBoundingClientRect();
+        const edge = 48;
+        if (pointerY < rect.top + edge) {
+          container.scrollTop -= 10;
+          latestDrop = computeDropIndex(pointerY);
+          setDragState((prev) => (prev ? { ...prev, dropIndex: latestDrop } : null));
+        } else if (pointerY > rect.bottom - edge) {
+          container.scrollTop += 10;
+          latestDrop = computeDropIndex(pointerY);
+          setDragState((prev) => (prev ? { ...prev, dropIndex: latestDrop } : null));
+        }
+      }
+      scrollRaf = requestAnimationFrame(autoScroll);
+    };
 
-  const handleDragEnd = () => {
-    setDraggingIds([]);
-    setDropTargetIndex(null);
+    const onMove = (ev: PointerEvent) => {
+      pointerY = ev.clientY;
+      if (!active) {
+        const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+        if (dist < 6) return;
+        active = true;
+        justDraggedRef.current = true;
+        document.body.style.cursor = "grabbing";
+        scrollRaf = requestAnimationFrame(autoScroll);
+      }
+      latestDrop = computeDropIndex(ev.clientY);
+      setDragState({
+        ids,
+        leadPage: page,
+        leadNumber: index + 1,
+        x: ev.clientX,
+        y: ev.clientY,
+        dropIndex: latestDrop,
+      });
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKey);
+      cancelAnimationFrame(scrollRaf);
+      document.body.style.cursor = "";
+      setDragState(null);
+      if (active) {
+        window.setTimeout(() => {
+          justDraggedRef.current = false;
+        }, 60);
+      }
+    };
+
+    const onUp = () => {
+      const wasActive = active;
+      const targetIdx = latestDrop;
+      cleanup();
+      if (wasActive) {
+        onMovePagesRef.current(ids, targetIdx);
+      }
+    };
+
+    const onCancel = () => cleanup();
+
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        active = false;
+        cleanup();
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKey);
   };
 
   return (
@@ -110,19 +206,18 @@ export const ThumbnailSidebar: React.FC<ThumbnailSidebarProps> = ({
 
       {tab === "pages" ? (
         <div
-          className="flex-1 overflow-y-auto px-2.5 py-2 space-y-2"
-          onDragOver={(e) => {
-            if (draggingIds.length > 0) e.preventDefault();
-          }}
-          onDrop={handleDrop}
+          ref={listRef}
+          className="flex-1 overflow-y-auto px-2.5 py-2 space-y-2 select-none"
         >
           {pages.map((page, index) => {
             const isCurrent = index === currentIndex;
             const isSelected = selectedIds.has(page.id);
-            const isDragging = draggingIds.includes(page.id);
-            const showTopBar = dropTargetIndex === index;
+            const isDragging = dragState?.ids.includes(page.id) ?? false;
+            const showTopBar = dragState !== null && dragState.dropIndex === index;
             const showBottomBar =
-              index === pages.length - 1 && dropTargetIndex === pages.length;
+              dragState !== null &&
+              index === pages.length - 1 &&
+              dragState.dropIndex === pages.length;
             const isExternalSource =
               primaryFileName && page.sourceFileName !== primaryFileName;
 
@@ -133,21 +228,23 @@ export const ThumbnailSidebar: React.FC<ThumbnailSidebarProps> = ({
                   if (el) itemRefs.current.set(page.id, el);
                   else itemRefs.current.delete(page.id);
                 }}
-                draggable
-                onDragStart={(e) => handleDragStart(e, page)}
-                onDragOver={(e) => handleDragOver(e, index)}
-                onDragEnd={handleDragEnd}
-                onClick={(e) => onSelectPage(index, e)}
-                className={`group relative rounded-lg p-1.5 transition-all cursor-pointer ${
+                onPointerDown={(e) => handlePointerDown(e, page, index)}
+                onClick={(e) => {
+                  if (justDraggedRef.current) return;
+                  onSelectPage(index, e);
+                }}
+                className={`group relative rounded-lg p-1.5 transition-all touch-none ${
+                  dragState ? "cursor-grabbing" : "cursor-grab"
+                } ${
                   isCurrent
                     ? "bg-sky-500/20 ring-2 ring-sky-400"
                     : isSelected
                       ? "bg-sky-500/12 ring-1 ring-sky-400/60"
                       : "bg-zinc-950/60 hover:bg-zinc-800/70 ring-1 ring-zinc-800/90"
-                } ${isDragging ? "opacity-40 scale-95" : ""}`}
+                } ${isDragging ? "opacity-35 scale-95" : ""}`}
               >
                 {showTopBar && (
-                  <div className="absolute -top-1.5 left-1 right-1 h-1 rounded-full bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.9)] z-10" />
+                  <div className="absolute -top-1.5 left-1 right-1 h-1 rounded-full bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.9)] z-10 pointer-events-none" />
                 )}
 
                 {/* サムネイル本体 */}
@@ -158,12 +255,12 @@ export const ThumbnailSidebar: React.FC<ThumbnailSidebarProps> = ({
                     loading="lazy"
                     decoding="async"
                     draggable={false}
-                    className="max-w-[92%] max-h-[92%] object-contain shadow-md transition-transform duration-150"
+                    className="max-w-[92%] max-h-[92%] object-contain shadow-md transition-transform duration-150 pointer-events-none"
                     style={{ transform: `rotate(${page.rotation}deg)` }}
                   />
 
-                  {/* 左上グリップ */}
-                  <div className="absolute top-1 left-1 opacity-0 group-hover:opacity-80 bg-zinc-900/80 rounded p-0.5 text-zinc-400">
+                  {/* 左上ドラッググリップ */}
+                  <div className="absolute top-1 left-1 opacity-0 group-hover:opacity-85 bg-zinc-900/80 rounded p-0.5 text-zinc-400 pointer-events-none">
                     <GripVertical className="w-3 h-3" />
                   </div>
 
@@ -195,14 +292,14 @@ export const ThumbnailSidebar: React.FC<ThumbnailSidebarProps> = ({
 
                   {/* 回転バッジ */}
                   {page.rotation !== 0 && (
-                    <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded text-[10px] font-mono bg-amber-500/85 text-zinc-950 font-semibold">
+                    <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded text-[10px] font-mono bg-amber-500/85 text-zinc-950 font-semibold pointer-events-none">
                       {page.rotation}°
                     </span>
                   )}
                 </div>
 
                 {/* 下部ラベル */}
-                <div className="mt-1.5 flex items-center justify-between gap-1 px-0.5">
+                <div className="mt-1.5 flex items-center justify-between gap-1 px-0.5 pointer-events-none">
                   <span
                     className={`text-xs font-mono font-semibold ${
                       isCurrent ? "text-sky-300" : "text-zinc-300"
@@ -225,7 +322,7 @@ export const ThumbnailSidebar: React.FC<ThumbnailSidebarProps> = ({
                 </div>
 
                 {showBottomBar && (
-                  <div className="absolute -bottom-1.5 left-1 right-1 h-1 rounded-full bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.9)] z-10" />
+                  <div className="absolute -bottom-1.5 left-1 right-1 h-1 rounded-full bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.9)] z-10 pointer-events-none" />
                 )}
               </div>
             );
@@ -261,6 +358,40 @@ export const ThumbnailSidebar: React.FC<ThumbnailSidebarProps> = ({
               );
             })
           )}
+        </div>
+      )}
+
+      {/* ドラッグ中のカーソル追従フローティングプレビュー */}
+      {dragState && (
+        <div
+          className="fixed z-60 pointer-events-none rounded-xl bg-zinc-900/95 border-2 border-sky-400 shadow-2xl p-1.5 flex items-center gap-2 backdrop-blur-md"
+          style={{
+            left: `${dragState.x + 14}px`,
+            top: `${dragState.y + 14}px`,
+          }}
+        >
+          <div className="w-10 h-12 rounded bg-zinc-950 flex items-center justify-center overflow-hidden">
+            <img
+              src={getThumbImageUrl(
+                dragState.leadPage.sourceId,
+                dragState.leadPage.sourcePageIndex,
+                160
+              )}
+              alt=""
+              className="max-w-full max-h-full object-contain"
+              style={{ transform: `rotate(${dragState.leadPage.rotation}deg)` }}
+            />
+          </div>
+          <div className="pr-2">
+            <div className="text-xs font-semibold text-sky-300">
+              {dragState.ids.length > 1
+                ? `${dragState.ids.length} ページを移動`
+                : `P.${dragState.leadNumber} を移動`}
+            </div>
+            <div className="text-[10px] text-zinc-400 font-mono">
+              挿入位置: P.{Math.min(pages.length, dragState.dropIndex + 1)} の位置
+            </div>
+          </div>
         </div>
       )}
     </aside>

@@ -324,6 +324,8 @@ export const ShortcutsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =
       title: "マルチページ編集・ファイル操作",
       items: [
         ["R / L", "選択ページを右90° / 左90° 回転"],
+        ["Alt/Option + 矢印", "選択ページを1つ前 / 後ろへ移動"],
+        ["Alt/Option + Home / End", "選択ページを先頭 / 末尾へ移動"],
         ["D", "選択ページを複製"],
         ["Delete / Backspace", "選択ページを削除"],
         ["Cmd/Ctrl + A", "全ページ選択（一覧・サイドバー）"],

@@ -1,5 +1,14 @@
 import React, { useState } from "react";
-import { ArrowRight, FileStack, Layers, RotateCw, Scissors, Trash2 } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  FileStack,
+  Layers,
+  RotateCw,
+  Scissors,
+  Trash2,
+} from "lucide-react";
 import { formatBytes, getDisplayDimensions, type DocumentSnapshot, type PageItem } from "../types";
 
 interface InspectorPanelProps {
@@ -8,6 +17,7 @@ interface InspectorPanelProps {
   pageIndex: number;
   selectedCount: number;
   onJumpToPage: (index: number) => void;
+  onShiftSelected: (delta: -1 | 1) => void;
   onRotateRight: () => void;
   onOpenSplitModal: () => void;
   onDeleteSelected: () => void;
@@ -19,6 +29,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   pageIndex,
   selectedCount,
   onJumpToPage,
+  onShiftSelected,
   onRotateRight,
   onOpenSplitModal,
   onDeleteSelected,
@@ -115,6 +126,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       <div className="space-y-1.5 pt-1 border-t border-zinc-800">
         <div className="text-[11px] text-zinc-500 mb-1.5">
           クイック操作（選択: {selectedCount} 頁）
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => onShiftSelected(-1)}
+            title="Alt/Option + ↑ / ←"
+            className="h-8 px-2 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 flex items-center justify-center gap-1 cursor-pointer"
+          >
+            <ArrowUp className="w-3.5 h-3.5 text-sky-400" />
+            前へ移動
+          </button>
+          <button
+            type="button"
+            onClick={() => onShiftSelected(1)}
+            title="Alt/Option + ↓ / →"
+            className="h-8 px-2 rounded-md bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 flex items-center justify-center gap-1 cursor-pointer"
+          >
+            <ArrowDown className="w-3.5 h-3.5 text-sky-400" />
+            後へ移動
+          </button>
         </div>
         <button
           type="button"
