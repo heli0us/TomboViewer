@@ -3,6 +3,7 @@ import {
   ArrowUpDown,
   BookOpen,
   Copy,
+  Download,
   FilePlus2,
   FolderOpen,
   Info,
@@ -58,6 +59,8 @@ interface ToolbarProps {
   onDeleteSelected: () => void;
   onReversePages: () => void;
   onOpenShortcuts: () => void;
+  availableUpdateVersion: string | null;
+  onOpenUpdateModal: () => void;
   themeMode: ThemeMode;
   onCycleTheme: () => void;
   isBusy: boolean;
@@ -93,6 +96,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onDeleteSelected,
   onReversePages,
   onOpenShortcuts,
+  availableUpdateVersion,
+  onOpenUpdateModal,
   themeMode,
   onCycleTheme,
   isBusy,
@@ -340,6 +345,18 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         </IconBtn>
 
         <div className="h-4 w-px bg-zinc-800 mx-1" />
+
+        {availableUpdateVersion && (
+          <button
+            type="button"
+            onClick={onOpenUpdateModal}
+            title={`新バージョン v${availableUpdateVersion} が利用可能です`}
+            className="h-7 px-2 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer mr-0.5"
+          >
+            <Download className="w-3 h-3" />
+            <span>v{availableUpdateVersion}</span>
+          </button>
+        )}
 
         <IconBtn
           title="ページ詳細情報パネル (I)"

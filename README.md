@@ -65,6 +65,25 @@ cargo test --manifest-path src-tauri/Cargo.toml
 | `Cmd/Ctrl + P` | 印刷 / PDF 保存 |
 | `B` / `I` / `?` | サイドバー / 詳細情報パネル / ショートカット一覧 |
 
+## リリースビルド＆自動アップデート配信（GitHub Actions）
+
+GitHub Actions（`.github/workflows/release.yml`）により、`v*` タグのプッシュだけで macOS（Apple Silicon / Intel）と Windows 向けのインストーラー、署名ファイル、自動アップデート用 `latest.json` が GitHub Releases に自動公開されます。
+
+### 初回セットアップ（GitHub Secrets 登録）
+1. GitHub リポジトリの **Settings → Secrets and variables → Actions → New repository secret** を開く
+2. 以下の Secret を登録する：
+   - `TAURI_SIGNING_PRIVATE_KEY`: ローカルの `~/.tauri/tombo-viewer.key` の中身すべて
+   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: パスワードを設定した場合のみ（未設定なら不要）
+
+### 新バージョンのリリース手順
+1. `package.json`・`src-tauri/tauri.conf.json`・`src-tauri/Cargo.toml` の `version` を更新してコミット
+2. タグを打ってプッシュ：
+   ```bash
+   git tag v0.1.0
+   git push origin main --tags
+   ```
+3. GitHub Actions の完了後、アプリ側の起動時チェックまたは右下バージョン番号クリックで自動アップデートが配信されます。
+
 ## 技術スタック
 
 - **Backend**: Rust, Tauri v2, `tiff`, `image`, `rayon`, `lru`, `parking_lot`

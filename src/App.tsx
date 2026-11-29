@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { check, type Update } from "@tauri-apps/plugin-updater";
 import {
   api,
   pickOpenTiffFiles,
@@ -20,6 +22,7 @@ import { SpreadViewer } from "./components/SpreadViewer";
 import { StatusBar } from "./components/StatusBar";
 import { ThumbnailSidebar } from "./components/ThumbnailSidebar";
 import { Toolbar } from "./components/Toolbar";
+import { UpdateModal } from "./components/UpdateModal";
 import type {
   CacheStats,
   DocumentSnapshot,
@@ -60,7 +63,13 @@ export default function App() {
   const [showSaveModal, setShowSaveModal] = useState(false);
   const [showPrintModal, setShowPrintModal] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [activePrintJob, setActivePrintJob] = useState<PreparedPrintJob | null>(null);
+
+  const [appVersion, setAppVersion] = useState("0.1.0");
+  const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
 
   const [isBusy, setIsBusy] = useState(false);
   const [isDraggingExternal, setIsDraggingExternal] = useState(false);
@@ -114,6 +123,53 @@ export default function App() {
     setThemeMode(next);
     pushToast("info", `外観を「${label}」に切り替えました`);
   }, [themeMode, pushToast]);
+
+  // アプリバージョン取得とアップデートチェック（起動時サイレント確認＋手動確認）
+  const runUpdateCheck = useCallback(
+    async (silent: boolean) => {
+      setIsCheckingUpdate(true);
+      setUpdateCheckError(null);
+      try {
+        const update = await check();
+        if (update) {
+          setAvailableUpdate(update);
+          if (silent) {
+            pushToast(
+              "info",
+              `TomboViewer v${update.version} が利用可能です（右上の更新ボタンから適用できます）`
+            );
+          }
+        } else {
+          setAvailableUpdate(null);
+        }
+      } catch (err) {
+        if (!silent) {
+          setUpdateCheckError(String(err));
+        }
+      } finally {
+        setIsCheckingUpdate(false);
+      }
+    },
+    [pushToast]
+  );
+
+  useEffect(() => {
+    getVersion()
+      .then((v) => setAppVersion(v))
+      .catch(() => {});
+    // 起動3秒後にバックグラウンドで自動サイレント確認
+    const timer = window.setTimeout(() => {
+      runUpdateCheck(true);
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [runUpdateCheck]);
+
+  const handleOpenUpdateCheck = useCallback(() => {
+    setShowUpdateModal(true);
+    if (!availableUpdate) {
+      runUpdateCheck(false);
+    }
+  }, [availableUpdate, runUpdateCheck]);
 
   // ドキュメント更新時の選択・インデックス整合を保つヘルパー
   const applySnapshot = useCallback(
@@ -618,6 +674,7 @@ export default function App() {
         setShowSaveModal(false);
         setShowPrintModal(false);
         setShowShortcutsModal(false);
+        setShowUpdateModal(false);
         return;
       }
 
@@ -662,7 +719,7 @@ export default function App() {
         return;
       }
 
-      if (showSplitModal || showSaveModal || showPrintModal || showShortcutsModal) return;
+      if (showSplitModal || showSaveModal || showPrintModal || showShortcutsModal || showUpdateModal) return;
 
       if (e.key === "?") {
         setShowShortcutsModal(true);
@@ -753,6 +810,7 @@ export default function App() {
     showSaveModal,
     showPrintModal,
     showShortcutsModal,
+    showUpdateModal,
     handleOpenFiles,
     handleMergeFiles,
     handleSaveOverwrite,
@@ -810,6 +868,8 @@ export default function App() {
           onDeleteSelected={() => handleDelete(orderedSelectedIds)}
           onReversePages={handleReversePages}
           onOpenShortcuts={() => setShowShortcutsModal(true)}
+          availableUpdateVersion={availableUpdate?.version ?? null}
+          onOpenUpdateModal={handleOpenUpdateCheck}
           themeMode={themeMode}
           onCycleTheme={handleCycleTheme}
           isBusy={isBusy}
@@ -918,6 +978,10 @@ export default function App() {
         currentIndex={currentIndex}
         selectedCount={orderedSelectedIds.length}
         cacheStats={cacheStats}
+        appVersion={appVersion}
+        availableUpdateVersion={availableUpdate?.version ?? null}
+        isCheckingUpdate={isCheckingUpdate}
+        onCheckUpdate={handleOpenUpdateCheck}
       />
 
       {/* 外部ファイルドロップ時のオーバーレイ */}
@@ -988,6 +1052,17 @@ export default function App() {
 
       {showShortcutsModal && (
         <ShortcutsModal onClose={() => setShowShortcutsModal(false)} />
+      )}
+
+      {showUpdateModal && (
+        <UpdateModal
+          currentVersion={appVersion}
+          update={availableUpdate}
+          isChecking={isCheckingUpdate}
+          checkError={updateCheckError}
+          onCheckAgain={() => runUpdateCheck(false)}
+          onClose={() => setShowUpdateModal(false)}
+        />
       )}
     </div>
 

@@ -213,8 +213,12 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
         .manage(Arc::clone(&app_state))
         .setup(|app| {
+            #[cfg(desktop)]
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
             if let Some(window) = app.get_webview_window("main") {
                 window_state::setup_window_state_persistence(&window);
             }

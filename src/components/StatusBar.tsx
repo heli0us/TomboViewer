@@ -1,5 +1,5 @@
 import React from "react";
-import { Cpu, Zap } from "lucide-react";
+import { Cpu, RefreshCw, Zap } from "lucide-react";
 import { formatBytes, getDisplayDimensions, type CacheStats, type DocumentSnapshot, type PageItem } from "../types";
 
 interface StatusBarProps {
@@ -8,6 +8,10 @@ interface StatusBarProps {
   currentIndex: number;
   selectedCount: number;
   cacheStats: CacheStats | null;
+  appVersion: string;
+  availableUpdateVersion: string | null;
+  isCheckingUpdate: boolean;
+  onCheckUpdate: () => void;
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({
@@ -16,6 +20,10 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   currentIndex,
   selectedCount,
   cacheStats,
+  appVersion,
+  availableUpdateVersion,
+  isCheckingUpdate,
+  onCheckUpdate,
 }) => {
   const dims = currentPage ? getDisplayDimensions(currentPage) : null;
 
@@ -76,6 +84,24 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             先読み {cacheStats.fullCachedPages}頁 ({formatBytes(cacheStats.fullCacheBytes)})
           </span>
         )}
+        <button
+          type="button"
+          onClick={onCheckUpdate}
+          title={
+            availableUpdateVersion
+              ? `v${availableUpdateVersion} へのアップデートが利用可能（クリックして確認）`
+              : "クリックしてアップデートを確認"
+          }
+          className="flex items-center gap-1 text-zinc-500 hover:text-zinc-200 transition-colors cursor-pointer"
+        >
+          <RefreshCw
+            className={`w-3 h-3 ${isCheckingUpdate ? "animate-spin text-sky-400" : ""}`}
+          />
+          <span>v{appVersion}</span>
+          {availableUpdateVersion && (
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+          )}
+        </button>
       </div>
     </footer>
   );
