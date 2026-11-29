@@ -8,7 +8,7 @@ import type {
   SplitResult,
 } from "./types";
 
-const IS_WINDOWS =
+export const IS_WINDOWS =
   typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
 
 export const IS_MACOS =

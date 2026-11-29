@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowUpDown,
   BookOpen,
@@ -10,6 +11,7 @@ import {
   Keyboard,
   LayoutGrid,
   Maximize2,
+  Minus,
   Monitor,
   Moon,
   PanelLeft,
@@ -23,10 +25,11 @@ import {
   Sun,
   Trash2,
   Undo2,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { IS_MACOS } from "../api";
+import { IS_MACOS, IS_WINDOWS } from "../api";
 import type { DocumentSnapshot, ThemeMode, ViewMode, ZoomMode } from "../types";
 
 interface ToolbarProps {
@@ -104,12 +107,59 @@ export const Toolbar: React.FC<ToolbarProps> = ({
 }) => {
   const hasPages = Boolean(doc && doc.pages.length > 0);
   const canEditSelection = hasPages && selectedCount > 0;
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  // Windows の統合タイトルバー用に最大化状態をリアルタイム同期
+  useEffect(() => {
+    if (!IS_WINDOWS) return;
+    let unlisten: (() => void) | undefined;
+    (async () => {
+      try {
+        const win = getCurrentWindow();
+        setIsMaximized(await win.isMaximized());
+        unlisten = await win.onResized(async () => {
+          setIsMaximized(await win.isMaximized());
+        });
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const handleToggleMaximize = async () => {
+    try {
+      const win = getCurrentWindow();
+      await win.toggleMaximize();
+      setIsMaximized(await win.isMaximized());
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleMinimize = async () => {
+    try {
+      await getCurrentWindow().minimize();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleClose = async () => {
+    try {
+      await getCurrentWindow().close();
+    } catch {
+      // ignore
+    }
+  };
 
   return (
     <header
       data-tauri-drag-region
       className={`h-12 shrink-0 bg-zinc-900/95 border-b border-zinc-800/95 ${
-        IS_MACOS ? "pl-[78px] pr-3" : "px-3"
+        IS_MACOS ? "pl-[78px] pr-3" : IS_WINDOWS ? "pl-3 pr-0" : "px-3"
       } flex items-center justify-between gap-2 z-20 select-none`}
     >
       {/* 左グループ: サイドバー＆ファイル操作 */}
@@ -208,6 +258,10 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       {/* 中央グループ: 統合タイトル表示（ドラッグ可能領域）＋ モード切替 ＋ ズーム */}
       <div
         data-tauri-drag-region
+        onDoubleClick={(e) => {
+          if ((e.target as HTMLElement).closest("button")) return;
+          handleToggleMaximize();
+        }}
         className="flex-1 min-w-0 flex items-center justify-center gap-2.5 h-full"
       >
         {/* 統合タイトル（ドラッグ可能） */}
@@ -387,6 +441,40 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         <IconBtn title="ショートカット一覧 (?)" onClick={onOpenShortcuts}>
           <Keyboard className="w-4 h-4" />
         </IconBtn>
+
+        {/* Windows 専用統合タイトルバー制御ボタン（最小化・最大化/復元・閉じる） */}
+        {IS_WINDOWS && (
+          <div className="flex items-center h-12 ml-2 border-l border-zinc-800/80">
+            <button
+              type="button"
+              title="最小化"
+              onClick={handleMinimize}
+              className="h-12 w-11 flex items-center justify-center text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 transition-colors cursor-pointer"
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              title={isMaximized ? "元に戻す" : "最大化"}
+              onClick={handleToggleMaximize}
+              className="h-12 w-11 flex items-center justify-center text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 transition-colors cursor-pointer"
+            >
+              {isMaximized ? (
+                <Copy className="w-3.5 h-3.5 -scale-x-100" />
+              ) : (
+                <Square className="w-3.5 h-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              title="閉じる"
+              onClick={handleClose}
+              className="h-12 w-11 flex items-center justify-center text-zinc-300 hover:bg-[#e81123] hover:text-white transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
       </div>
     </header>
   );

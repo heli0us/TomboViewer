@@ -66,7 +66,7 @@ export default function App() {
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [activePrintJob, setActivePrintJob] = useState<PreparedPrintJob | null>(null);
 
-  const [appVersion, setAppVersion] = useState("0.1.1");
+  const [appVersion, setAppVersion] = useState("0.1.2");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
