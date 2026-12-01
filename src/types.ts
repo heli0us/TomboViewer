@@ -58,6 +58,25 @@ export type ViewMode = "single" | "spread" | "grid";
 export type ZoomMode = "fit" | "width" | "custom";
 export type ReadingDirection = "ltr" | "rtl";
 export type ThemeMode = "system" | "light" | "dark";
+export type DefaultZoomSetting = "fit" | "width" | "100";
+
+export interface AppSettings {
+  themeMode: ThemeMode;
+  defaultZoom: DefaultZoomSetting;
+  readingDirection: ReadingDirection;
+  coverSingle: boolean;
+  defaultCompression: ExportCompression;
+  autoCheckUpdate: boolean;
+}
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  themeMode: "system",
+  defaultZoom: "fit",
+  readingDirection: "ltr",
+  coverSingle: true,
+  defaultCompression: "deflate",
+  autoCheckUpdate: true,
+};
 
 export interface ToastMessage {
   id: string;

@@ -2,6 +2,7 @@ import React, { useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowUpDown,
   CheckSquare,
   Copy,
   FilePlus2,
@@ -30,6 +31,7 @@ interface GridEditorProps {
   onDeleteSelected: () => void;
   onExtractSelected: () => void;
   onMergeAt: (insertIndex: number) => void;
+  onReversePages: () => void;
   onPageContextMenu: (e: React.MouseEvent, index: number) => void;
 }
 
@@ -57,6 +59,7 @@ export const GridEditor: React.FC<GridEditorProps> = ({
   onDeleteSelected,
   onExtractSelected,
   onMergeAt,
+  onReversePages,
   onPageContextMenu,
 }) => {
   const [cardWidth, setCardWidth] = useState(190);
@@ -220,6 +223,15 @@ export const GridEditor: React.FC<GridEditorProps> = ({
             <FilePlus2 className="w-3.5 h-3.5 text-emerald-400" />
             P.{currentIndex + 1}の後に別TIFF挿入
           </SmallBtn>
+          {pages.length >= 2 && (
+            <SmallBtn
+              onClick={onReversePages}
+              title="全ページの並び順を反転（逆順スキャンの修正）"
+            >
+              <ArrowUpDown className="w-3.5 h-3.5 text-zinc-400" />
+              全頁逆順
+            </SmallBtn>
+          )}
         </div>
 
         <div className="flex items-center gap-2">

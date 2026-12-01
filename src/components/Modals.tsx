@@ -269,7 +269,7 @@ export const SaveModal: React.FC<SaveModalProps> = ({
     >
       <div className="text-xs text-zinc-400 mb-3">
         全 <span className="text-zinc-100 font-semibold">{doc.pages.length} ページ</span>{" "}
-        （並び替え・削除・回転・結合結果を反映）を安全にアトミック書き出しします。
+        （並び替え・削除・回転・結合結果を反映）を保存します。
       </div>
 
       <CompressionSelector value={compression} onChange={setCompression} />

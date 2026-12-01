@@ -1,13 +1,12 @@
 import React from "react";
-import { Cpu, RefreshCw, Zap } from "lucide-react";
-import { formatBytes, getDisplayDimensions, type CacheStats, type DocumentSnapshot, type PageItem } from "../types";
+import { RefreshCw } from "lucide-react";
+import { getDisplayDimensions, type DocumentSnapshot, type PageItem } from "../types";
 
 interface StatusBarProps {
   doc: DocumentSnapshot | null;
   currentPage: PageItem | null;
   currentIndex: number;
   selectedCount: number;
-  cacheStats: CacheStats | null;
   appVersion: string;
   availableUpdateVersion: string | null;
   isCheckingUpdate: boolean;
@@ -19,7 +18,6 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   currentPage,
   currentIndex,
   selectedCount,
-  cacheStats,
   appVersion,
   availableUpdateVersion,
   isCheckingUpdate,
@@ -38,7 +36,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             </span>
             <span className="text-zinc-700">|</span>
             <span>
-              P.{currentIndex + 1}/{doc.pages.length}
+              {currentIndex + 1} / {doc.pages.length} 頁
               {selectedCount > 1 && (
                 <span className="text-sky-400 ml-1">({selectedCount}頁選択)</span>
               )}
@@ -47,50 +45,29 @@ export const StatusBar: React.FC<StatusBarProps> = ({
               <>
                 <span className="text-zinc-700 hidden sm:inline">|</span>
                 <span className="hidden sm:inline">
-                  {dims.width}×{dims.height}px
+                  {dims.width} × {dims.height}
                 </span>
                 {currentPage.xDpi && (
                   <span className="hidden md:inline text-zinc-500">
-                    {currentPage.xDpi}dpi
+                    {currentPage.xDpi} dpi
                   </span>
                 )}
-                <span className="hidden lg:inline text-zinc-500">
-                  {currentPage.colorType} / {currentPage.compression}
-                </span>
               </>
             )}
           </>
         ) : (
-          <span className="text-zinc-500">TomboViewer — TIFFファイルをドロップして開始</span>
+          <span className="text-zinc-500">TomboViewer</span>
         )}
       </div>
 
       <div className="flex items-center gap-3 shrink-0">
-        {doc && doc.openElapsedMs > 0 && (
-          <span
-            className="hidden sm:flex items-center gap-1 text-emerald-400"
-            title="IFDメタデータスキャン時間"
-          >
-            <Zap className="w-3 h-3" />
-            読込 {doc.openElapsedMs}ms
-          </span>
-        )}
-        {cacheStats && (
-          <span
-            className="flex items-center gap-1 text-zinc-500"
-            title="並列先読みLRUキャッシュ状況"
-          >
-            <Cpu className="w-3 h-3 text-sky-400/80" />
-            先読み {cacheStats.fullCachedPages}頁 ({formatBytes(cacheStats.fullCacheBytes)})
-          </span>
-        )}
         <button
           type="button"
           onClick={onCheckUpdate}
           title={
             availableUpdateVersion
               ? `v${availableUpdateVersion} へのアップデートが利用可能（クリックして確認）`
-              : "クリックしてアップデートを確認"
+              : "アップデートを確認"
           }
           className="flex items-center gap-1 text-zinc-500 hover:text-zinc-200 transition-colors cursor-pointer"
         >

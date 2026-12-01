@@ -1,3 +1,4 @@
+use crate::ojpeg::{self, OjpegPageData};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType as PngCompression, FilterType as PngFilter, PngEncoder};
 use image::imageops::FilterType;
@@ -32,13 +33,15 @@ pub struct RawPageMeta {
     pub orientation: u16,
 }
 
-/// 登録済みソースTIFFファイル（デコーダープールでO(1)シークを実現）
+/// 登録済みソースTIFFファイル（デコーダープールでO(1)シーク＋OJPEGネイティブ対応）
 pub struct SourceFile {
     pub id: u64,
     pub path: PathBuf,
     pub file_name: String,
     pub file_size: u64,
     pub pages_meta: Vec<RawPageMeta>,
+    /// ページごとの OJPEG (Compression=6) 情報（通常圧縮ページは None）
+    ojpeg_pages: Vec<Option<OjpegPageData>>,
     /// IFDオフセットを内部保持したデコーダーを再利用するプール
     decoder_pool: Mutex<Vec<Decoder<BufReader<File>>>>,
 }
@@ -54,6 +57,40 @@ impl SourceFile {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "unknown.tiff".to_string());
 
+        // まずは自前IFDスキャナーで全ページを高速スキャン（OJPEG混在でも失敗しない）
+        if let Ok(scanned) = ojpeg::scan_all_ifds(&path) {
+            let has_ojpeg = scanned.iter().any(|p| p.ojpeg.is_some());
+            let pages_meta: Vec<RawPageMeta> = scanned.iter().map(|p| p.meta.clone()).collect();
+            let ojpeg_pages: Vec<Option<OjpegPageData>> =
+                scanned.into_iter().map(|p| p.ojpeg).collect();
+
+            // OJPEGを含まない通常TIFFなら、プール用デコーダーも事前オープンしておく
+            let mut pool = Vec::new();
+            if !has_ojpeg {
+                if let Ok(file) = File::open(&path) {
+                    let reader = BufReader::with_capacity(256 * 1024, file);
+                    let mut limits = Limits::default();
+                    limits.decoding_buffer_size = 512 * 1024 * 1024;
+                    limits.intermediate_buffer_size = 512 * 1024 * 1024;
+                    limits.ifd_value_size = 64 * 1024 * 1024;
+                    if let Ok(dec) = Decoder::new(reader).map(|d| d.with_limits(limits)) {
+                        pool.push(dec);
+                    }
+                }
+            }
+
+            return Ok(Self {
+                id,
+                path,
+                file_name,
+                file_size,
+                pages_meta,
+                ojpeg_pages,
+                decoder_pool: Mutex::new(pool),
+            });
+        }
+
+        // フォールバック: tiffクレートの標準スキャン
         let file = File::open(&path)
             .map_err(|e| format!("ファイルを開けませんでした ({}): {e}", path.display()))?;
         let reader = BufReader::with_capacity(256 * 1024, file);
@@ -82,7 +119,6 @@ impl SourceFile {
             } else {
                 break;
             }
-            // 無限ループ保護（不正な循環IFD対策）
             if page_idx >= 100_000 {
                 break;
             }
@@ -92,15 +128,22 @@ impl SourceFile {
             return Err(format!("TIFF内に画像ページが見つかりません: {}", file_name));
         }
 
-        // 先頭へ戻さずそのままプールに入れる（次回の seek_to_image で即O(1)ジャンプ可能）
+        let ojpeg_pages = vec![None; pages_meta.len()];
         Ok(Self {
             id,
             path,
             file_name,
             file_size,
             pages_meta,
+            ojpeg_pages,
             decoder_pool: Mutex::new(vec![decoder]),
         })
+    }
+
+    /// 指定ページが OJPEG の場合、生の標準JPEGストリームをゼロ再エンコードで直接取得
+    pub fn try_extract_ojpeg_stream(&self, page_index: usize) -> Option<Result<Vec<u8>, String>> {
+        let info = self.ojpeg_pages.get(page_index)?.as_ref()?;
+        Some(ojpeg::extract_ojpeg_stream(&self.path, info))
     }
 
     /// プールからデコーダーを借り出す（空なら新規オープン）
@@ -130,6 +173,11 @@ impl SourceFile {
 
     /// 指定ページを DynamicImage として高速デコード
     pub fn decode_page(&self, page_index: usize) -> Result<DynamicImage, String> {
+        // Old-Style JPEG (Compression = 6) ページは専用デコーダーで高速展開
+        if let Some(Some(ojpeg_info)) = self.ojpeg_pages.get(page_index) {
+            return ojpeg::decode_ojpeg_page(&self.path, ojpeg_info);
+        }
+
         let mut dec = self.checkout_decoder()?;
         let result = (|| -> Result<DynamicImage, String> {
             dec.seek_to_image(page_index)
@@ -627,8 +675,8 @@ pub struct CacheStats {
 pub struct TiffEngine {
     next_source_id: AtomicU64,
     sources: Mutex<HashMap<u64, Arc<SourceFile>>>,
-    /// フル解像度PNGキャッシュ: (source_id, page_index) -> Arc<Vec<u8>>
-    full_cache: Mutex<LruCache<(u64, usize), Arc<Vec<u8>>>>,
+    /// フル解像度表示キャッシュ: (source_id, page_index) -> (Arc<Vec<u8>>, mime)
+    full_cache: Mutex<LruCache<(u64, usize), (Arc<Vec<u8>>, &'static str)>>,
     /// サムネイルキャッシュ: (source_id, page_index, max_dim) -> (Arc<Vec<u8>>, mime)
     thumb_cache: Mutex<LruCache<(u64, usize, u32), (Arc<Vec<u8>>, &'static str)>>,
     /// 先読み重複実行防止セット
@@ -672,14 +720,14 @@ impl TiffEngine {
         self.thumb_cache.lock().clear();
     }
 
-    /// フル解像度ページを取得（キャッシュヒット時は <0.1ms）
+    /// フル解像度ページを取得（キャッシュヒット時は <0.1ms、OJPEGはゼロ再エンコードで数ms）
     pub fn get_full_page(&self, source_id: u64, page_index: usize) -> Result<RenderedAsset, String> {
         let start = Instant::now();
         let key = (source_id, page_index);
-        if let Some(cached) = self.full_cache.lock().get(&key).cloned() {
+        if let Some((cached, mime)) = self.full_cache.lock().get(&key).cloned() {
             return Ok(RenderedAsset {
                 bytes: cached,
-                mime: "image/png",
+                mime,
                 decode_ms: start.elapsed().as_millis() as u64,
                 cache_hit: true,
             });
@@ -689,10 +737,24 @@ impl TiffEngine {
             .get_source(source_id)
             .ok_or_else(|| format!("ソースID {source_id} が見つかりません"))?;
 
+        // OJPEG ページは生JPEGストリームをそのまま高速配信（巨大図面でも再エンコード0ms・省メモリ！）
+        if let Some(Ok(jpeg_bytes)) = source.try_extract_ojpeg_stream(page_index) {
+            let arc_bytes = Arc::new(jpeg_bytes);
+            self.full_cache
+                .lock()
+                .put(key, (Arc::clone(&arc_bytes), "image/jpeg"));
+            return Ok(RenderedAsset {
+                bytes: arc_bytes,
+                mime: "image/jpeg",
+                decode_ms: start.elapsed().as_millis() as u64,
+                cache_hit: false,
+            });
+        }
+
         let img = source.decode_page(page_index)?;
         let encoded = Arc::new(encode_fast_png(&img)?);
 
-        // ついでにサムネイルも未キャッシュならこの場で生成しておくと一石二鳥！
+        // ついでにサムネイルも未キャッシュならこの場で生成しておくと一石二鳥
         let thumb_key = (source_id, page_index, 360);
         let need_thumb = !self.thumb_cache.lock().contains(&thumb_key);
         if need_thumb {
@@ -703,7 +765,9 @@ impl TiffEngine {
             }
         }
 
-        self.full_cache.lock().put(key, Arc::clone(&encoded));
+        self.full_cache
+            .lock()
+            .put(key, (Arc::clone(&encoded), "image/png"));
 
         Ok(RenderedAsset {
             bytes: encoded,
@@ -818,7 +882,7 @@ impl TiffEngine {
     pub fn stats(&self) -> CacheStats {
         let full = self.full_cache.lock();
         let thumb = self.thumb_cache.lock();
-        let full_bytes: usize = full.iter().map(|(_, v)| v.len()).sum();
+        let full_bytes: usize = full.iter().map(|(_, (v, _))| v.len()).sum();
         CacheStats {
             full_cached_pages: full.len(),
             thumb_cached_pages: thumb.len(),

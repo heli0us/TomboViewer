@@ -1,4 +1,5 @@
 mod document;
+mod ojpeg;
 mod sample_gen;
 mod tiff_engine;
 mod window_state;

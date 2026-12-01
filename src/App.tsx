@@ -36,29 +36,47 @@ import {
 import { EmptyState } from "./components/EmptyState";
 import { GridEditor } from "./components/GridEditor";
 import { InspectorPanel } from "./components/InspectorPanel";
-import { SaveModal, ShortcutsModal, SplitModal } from "./components/Modals";
+import { SaveModal, SplitModal } from "./components/Modals";
 import {
   PrintModal,
   PrintSheet,
   type PreparedPrintJob,
 } from "./components/PrintModal";
+import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { SingleViewer } from "./components/SingleViewer";
 import { SpreadViewer } from "./components/SpreadViewer";
 import { StatusBar } from "./components/StatusBar";
 import { ThumbnailSidebar } from "./components/ThumbnailSidebar";
 import { Toolbar } from "./components/Toolbar";
 import { UpdateModal } from "./components/UpdateModal";
-import type {
-  CacheStats,
-  DocumentSnapshot,
-  ExportCompression,
-  ReadingDirection,
-  SiblingFile,
-  ThemeMode,
-  ToastMessage,
-  ViewMode,
-  ZoomMode,
+import {
+  DEFAULT_APP_SETTINGS,
+  type AppSettings,
+  type DocumentSnapshot,
+  type ExportCompression,
+  type SiblingFile,
+  type ToastMessage,
+  type ViewMode,
+  type ZoomMode,
 } from "./types";
+
+const SETTINGS_STORAGE_KEY = "tomboviewer-settings-v1";
+
+function loadInitialSettings(): AppSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (raw) {
+      return { ...DEFAULT_APP_SETTINGS, ...JSON.parse(raw) };
+    }
+    const legacyTheme = localStorage.getItem("tomboviewer-theme");
+    if (legacyTheme === "light" || legacyTheme === "dark" || legacyTheme === "system") {
+      return { ...DEFAULT_APP_SETTINGS, themeMode: legacyTheme };
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_APP_SETTINGS;
+}
 
 export default function App() {
   const [doc, setDoc] = useState<DocumentSnapshot | null>(null);
@@ -66,45 +84,58 @@ export default function App() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [lastClickedIndex, setLastClickedIndex] = useState<number | null>(null);
 
+  const [settings, setSettings] = useState<AppSettings>(loadInitialSettings);
+
   const [viewMode, setViewMode] = useState<ViewMode>("single");
-  const [zoomMode, setZoomMode] = useState<ZoomMode>("fit");
+  const [zoomMode, setZoomMode] = useState<ZoomMode>(
+    settings.defaultZoom === "100" ? "custom" : settings.defaultZoom
+  );
   const [zoomScale, setZoomScale] = useState(1.0);
-  const [readingDir, setReadingDir] = useState<ReadingDirection>("ltr");
-  const [coverSingle, setCoverSingle] = useState(true);
 
   const [showSidebar, setShowSidebar] = useState(true);
   const [showInspector, setShowInspector] = useState(false);
 
-  const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
-    try {
-      const saved = localStorage.getItem("tomboviewer-theme");
-      if (saved === "light" || saved === "dark" || saved === "system") return saved;
-    } catch {
-      // ignore
-    }
-    return "system";
-  });
-
   const [showSplitModal, setShowSplitModal] = useState(false);
   const [showSaveModal, setShowSaveModal] = useState(false);
   const [showPrintModal, setShowPrintModal] = useState(false);
-  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [activePrintJob, setActivePrintJob] = useState<PreparedPrintJob | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
-  const [appVersion, setAppVersion] = useState("1.0.0");
+  const [appVersion, setAppVersion] = useState("1.1.0");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
 
   const [isBusy, setIsBusy] = useState(false);
   const [isDraggingExternal, setIsDraggingExternal] = useState(false);
-  const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const docRef = useRef(doc);
   docRef.current = doc;
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+        localStorage.setItem("tomboviewer-theme", next.themeMode);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const applyDefaultZoom = useCallback(() => {
+    if (settings.defaultZoom === "100") {
+      setZoomMode("custom");
+      setZoomScale(1.0);
+    } else {
+      setZoomMode(settings.defaultZoom);
+    }
+  }, [settings.defaultZoom]);
 
   const pushToast = useCallback((kind: ToastMessage["kind"], text: string) => {
     const id = `${Date.now()}-${Math.random()}`;
@@ -117,39 +148,22 @@ export default function App() {
   // ライト / ダーク / システム連動テーマ適用＋OS変更リアルタイム追従＋ネイティブウィンドウ同期
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const mode = settings.themeMode;
     const apply = () => {
       const resolved =
-        themeMode === "system" ? (media.matches ? "dark" : "light") : themeMode;
+        mode === "system" ? (media.matches ? "dark" : "light") : mode;
       document.documentElement.dataset.theme = resolved;
       document.documentElement.classList.toggle("dark", resolved === "dark");
     };
     apply();
-    try {
-      localStorage.setItem("tomboviewer-theme", themeMode);
-    } catch {
-      // ignore
-    }
-    api.setWindowTheme(themeMode).catch(() => {});
+    api.setWindowTheme(mode).catch(() => {});
 
     const onChange = () => {
-      if (themeMode === "system") apply();
+      if (mode === "system") apply();
     };
     media.addEventListener("change", onChange);
     return () => media.removeEventListener("change", onChange);
-  }, [themeMode]);
-
-  const handleCycleTheme = useCallback(() => {
-    const next: ThemeMode =
-      themeMode === "system" ? "light" : themeMode === "light" ? "dark" : "system";
-    const label =
-      next === "light"
-        ? "ライトモード"
-        : next === "dark"
-          ? "ダークモード"
-          : "システム連動テーマ";
-    setThemeMode(next);
-    pushToast("info", `外観を「${label}」に切り替えました`);
-  }, [themeMode, pushToast]);
+  }, [settings.themeMode]);
 
   // アプリバージョン取得とアップデートチェック（起動時サイレント確認＋手動確認）
   const runUpdateCheck = useCallback(
@@ -184,12 +198,14 @@ export default function App() {
     getVersion()
       .then((v) => setAppVersion(v))
       .catch(() => {});
-    // 起動3秒後にバックグラウンドで自動サイレント確認
+    if (!settings.autoCheckUpdate) return;
     const timer = window.setTimeout(() => {
       runUpdateCheck(true);
     }, 3000);
     return () => window.clearTimeout(timer);
-  }, [runUpdateCheck]);
+    // 起動時のみ自動チェックを実行
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleOpenUpdateCheck = useCallback(() => {
     setShowUpdateModal(true);
@@ -246,14 +262,10 @@ export default function App() {
     [currentIndex]
   );
 
-  // 現在ページが変わるたびに前後ページをバックグラウンド並列先読み
+  // 現在ページが変わるたびに前後ページをバックグラウンド先読み
   useEffect(() => {
     if (!doc || doc.pages.length === 0) return;
     api.prefetchAround(currentIndex, 5).catch(() => {});
-    const timer = window.setTimeout(() => {
-      api.getCacheStats().then(setCacheStats).catch(() => {});
-    }, 250);
-    return () => window.clearTimeout(timer);
   }, [doc, currentIndex]);
 
   // Tauri ネイティブファイルドラッグ＆ドロップ（フルパス取得して即オープン/結合）
@@ -291,10 +303,6 @@ export default function App() {
               } else {
                 const snap = await api.openFiles(tiffPaths);
                 applySnapshot(snap, 0);
-                pushToast(
-                  "success",
-                  `${snap.pages.length} ページを ${snap.openElapsedMs}ms で読み込みました`
-                );
               }
             } catch (err) {
               pushToast("error", String(err));
@@ -328,17 +336,13 @@ export default function App() {
       setIsBusy(true);
       const snap = await api.openFiles(paths);
       applySnapshot(snap, 0);
-      setZoomMode("fit");
-      pushToast(
-        "success",
-        `${snap.pages.length} ページを ${snap.openElapsedMs}ms で読み込みました`
-      );
+      applyDefaultZoom();
     } catch (err) {
       pushToast("error", String(err));
     } finally {
       setIsBusy(false);
     }
-  }, [applySnapshot, pushToast]);
+  }, [applySnapshot, applyDefaultZoom, pushToast]);
 
   const handleOpenSinglePath = useCallback(
     async (path: string) => {
@@ -346,36 +350,15 @@ export default function App() {
         setIsBusy(true);
         const snap = await api.openFiles([path]);
         applySnapshot(snap, 0);
-        setZoomMode("fit");
-        pushToast(
-          "info",
-          `${snap.fileName ?? "TIFF"} (${snap.pages.length}頁 / ${snap.openElapsedMs}ms)`
-        );
+        applyDefaultZoom();
       } catch (err) {
         pushToast("error", String(err));
       } finally {
         setIsBusy(false);
       }
     },
-    [applySnapshot, pushToast]
+    [applySnapshot, applyDefaultZoom, pushToast]
   );
-
-  const handleCreateSample = useCallback(async () => {
-    try {
-      setIsBusy(true);
-      const snap = await api.createAndOpenSample(20);
-      applySnapshot(snap, 0);
-      setZoomMode("fit");
-      pushToast(
-        "success",
-        `20ページのサンプルTIFFを生成して開きました（読込 ${snap.openElapsedMs}ms）`
-      );
-    } catch (err) {
-      pushToast("error", String(err));
-    } finally {
-      setIsBusy(false);
-    }
-  }, [applySnapshot, pushToast]);
 
   const handleMergeFiles = useCallback(
     async (insertIndex?: number) => {
@@ -591,26 +574,24 @@ export default function App() {
 
   // 保存・分割・抽出
   const handleSaveOverwrite = useCallback(
-    async (compression: ExportCompression = "deflate") => {
+    async (compression?: ExportCompression) => {
+      const comp = compression ?? settings.defaultCompression;
       if (!doc?.filePath) {
         setShowSaveModal(true);
         return;
       }
       try {
         setIsBusy(true);
-        const res = await api.saveDocument(null, compression);
+        const res = await api.saveDocument(null, comp);
         applySnapshot(res.snapshot, currentIndex);
-        pushToast(
-          "success",
-          `保存完了: ${res.pageCount} ページ (${res.elapsedMs}ms)`
-        );
+        pushToast("success", `保存しました（${res.pageCount} ページ）`);
       } catch (err) {
         pushToast("error", String(err));
       } finally {
         setIsBusy(false);
       }
     },
-    [doc, applySnapshot, currentIndex, pushToast]
+    [doc, settings.defaultCompression, applySnapshot, currentIndex, pushToast]
   );
 
   const handleSaveAs = useCallback(
@@ -622,10 +603,7 @@ export default function App() {
         setIsBusy(true);
         const res = await api.saveDocument(dest, compression);
         applySnapshot(res.snapshot, currentIndex);
-        pushToast(
-          "success",
-          `別名保存完了: ${res.pageCount} ページ (${res.elapsedMs}ms)`
-        );
+        pushToast("success", `別名で保存しました（${res.pageCount} ページ）`);
       } catch (err) {
         pushToast("error", String(err));
       } finally {
@@ -644,10 +622,7 @@ export default function App() {
       try {
         setIsBusy(true);
         const res = await api.exportSelectedPages(pageIds, dest, compression);
-        pushToast(
-          "success",
-          `${res.totalPagesWritten} ページを抽出保存しました (${res.elapsedMs}ms)`
-        );
+        pushToast("success", `${res.totalPagesWritten} ページを抽出保存しました`);
       } catch (err) {
         pushToast("error", String(err));
       } finally {
@@ -1011,10 +986,7 @@ export default function App() {
       try {
         setIsBusy(true);
         const res = await api.splitAtIndex(splitIndex, dir, baseName, compression);
-        pushToast(
-          "success",
-          `2ファイルに分割保存しました（計 ${res.totalPagesWritten} 頁 / ${res.elapsedMs}ms）`
-        );
+        pushToast("success", `2ファイルに分割保存しました（計 ${res.totalPagesWritten} 頁）`);
       } catch (err) {
         pushToast("error", String(err));
       } finally {
@@ -1031,10 +1003,7 @@ export default function App() {
       try {
         setIsBusy(true);
         const res = await api.splitEveryN(n, dir, baseName, compression);
-        pushToast(
-          "success",
-          `${res.outputFiles.length} ファイルへ連番分割しました (${res.elapsedMs}ms)`
-        );
+        pushToast("success", `${res.outputFiles.length} ファイルへ分割保存しました`);
       } catch (err) {
         pushToast("error", String(err));
       } finally {
@@ -1103,8 +1072,14 @@ export default function App() {
         setShowSplitModal(false);
         setShowSaveModal(false);
         setShowPrintModal(false);
-        setShowShortcutsModal(false);
+        setSettingsTab(null);
         setShowUpdateModal(false);
+        return;
+      }
+
+      if (mod && key === ",") {
+        e.preventDefault();
+        setSettingsTab((prev) => (prev ? null : "general"));
         return;
       }
 
@@ -1149,10 +1124,10 @@ export default function App() {
         return;
       }
 
-      if (showSplitModal || showSaveModal || showPrintModal || showShortcutsModal || showUpdateModal) return;
+      if (showSplitModal || showSaveModal || showPrintModal || settingsTab !== null || showUpdateModal) return;
 
       if (e.key === "?") {
-        setShowShortcutsModal(true);
+        setSettingsTab("shortcuts");
         return;
       }
 
@@ -1263,7 +1238,7 @@ export default function App() {
     showSplitModal,
     showSaveModal,
     showPrintModal,
-    showShortcutsModal,
+    settingsTab,
     showUpdateModal,
     handleOpenFiles,
     handleMergeFiles,
@@ -1299,7 +1274,6 @@ export default function App() {
             setZoomScale((s) => Math.max(0.15, s / 1.25));
           }}
           onZoomFit={() => setZoomMode("fit")}
-          onZoomWidth={() => setZoomMode("width")}
           onZoom100={() => {
             setZoomMode("custom");
             setZoomScale(1.0);
@@ -1312,32 +1286,24 @@ export default function App() {
           onOpenFiles={handleOpenFiles}
           onMergeFiles={() => handleMergeFiles()}
           onOpenSplitModal={() => setShowSplitModal(true)}
-          onSaveOverwrite={() => handleSaveOverwrite("deflate")}
+          onSaveOverwrite={() => handleSaveOverwrite()}
           onOpenSaveAsModal={() => setShowSaveModal(true)}
           onOpenPrintModal={() => setShowPrintModal(true)}
           onUndo={handleUndo}
           onRedo={handleRedo}
           onRotateLeft={() => handleRotate(orderedSelectedIds, -90)}
           onRotateRight={() => handleRotate(orderedSelectedIds, 90)}
-          onDuplicateSelected={handleDuplicateSelected}
           onDeleteSelected={() => handleDelete(orderedSelectedIds)}
-          onReversePages={handleReversePages}
-          onOpenShortcuts={() => setShowShortcutsModal(true)}
           availableUpdateVersion={availableUpdate?.version ?? null}
           onOpenUpdateModal={handleOpenUpdateCheck}
-          themeMode={themeMode}
-          onCycleTheme={handleCycleTheme}
+          onOpenSettings={() => setSettingsTab("general")}
           isBusy={isBusy}
         />
 
       {/* メインコンテンツ領域 */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {pages.length === 0 ? (
-          <EmptyState
-            onOpenFiles={handleOpenFiles}
-            onCreateSample={handleCreateSample}
-            isBusy={isBusy}
-          />
+          <EmptyState onOpenFiles={handleOpenFiles} isBusy={isBusy} />
         ) : (
           <>
             {/* サムネイルサイドバー（単頁・見開き時） */}
@@ -1381,10 +1347,12 @@ export default function App() {
               <SpreadViewer
                 pages={pages}
                 currentIndex={currentIndex}
-                direction={readingDir}
-                coverSingle={coverSingle}
-                onChangeDirection={setReadingDir}
-                onToggleCoverSingle={() => setCoverSingle((v) => !v)}
+                direction={settings.readingDirection}
+                coverSingle={settings.coverSingle}
+                onChangeDirection={(dir) => updateSettings({ readingDirection: dir })}
+                onToggleCoverSingle={() =>
+                  updateSettings({ coverSingle: !settings.coverSingle })
+                }
                 onSelectIndex={goToIndex}
                 onPrevSpread={handlePrevPage}
                 onNextSpread={handleNextPage}
@@ -1409,8 +1377,11 @@ export default function App() {
                 onRotateSelected={(delta) => handleRotate(orderedSelectedIds, delta)}
                 onDuplicateSelected={handleDuplicateSelected}
                 onDeleteSelected={() => handleDelete(orderedSelectedIds)}
-                onExtractSelected={() => handleExtractSelected("deflate")}
+                onExtractSelected={() =>
+                  handleExtractSelected(settings.defaultCompression)
+                }
                 onMergeAt={(insertIdx) => handleMergeFiles(insertIdx)}
+                onReversePages={handleReversePages}
                 onPageContextMenu={handlePageContextMenu}
               />
             )}
@@ -1439,7 +1410,6 @@ export default function App() {
         currentPage={currentPage}
         currentIndex={currentIndex}
         selectedCount={orderedSelectedIds.length}
-        cacheStats={cacheStats}
         appVersion={appVersion}
         availableUpdateVersion={availableUpdate?.version ?? null}
         isCheckingUpdate={isCheckingUpdate}
@@ -1512,8 +1482,18 @@ export default function App() {
         />
       )}
 
-      {showShortcutsModal && (
-        <ShortcutsModal onClose={() => setShowShortcutsModal(false)} />
+      {settingsTab !== null && (
+        <SettingsModal
+          initialTab={settingsTab}
+          settings={settings}
+          onUpdateSettings={updateSettings}
+          appVersion={appVersion}
+          availableUpdateVersion={availableUpdate?.version ?? null}
+          isCheckingUpdate={isCheckingUpdate}
+          onCheckUpdate={() => runUpdateCheck(false)}
+          onOpenUpdateModal={handleOpenUpdateCheck}
+          onClose={() => setSettingsTab(null)}
+        />
       )}
 
       {showUpdateModal && (
