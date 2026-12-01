@@ -67,7 +67,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ## リリースビルド＆自動アップデート配信（GitHub Actions）
 
-GitHub Actions（`.github/workflows/release.yml`）により、`v*` タグのプッシュだけで macOS（Apple Silicon / Intel）と Windows 向けのインストーラー、署名ファイル、自動アップデート用 `latest.json` が GitHub Releases に自動公開されます。
+GitHub Actions（`.github/workflows/release.yml`）により、`v*` タグのプッシュだけで macOS（Apple Silicon）と Windows 向けのインストーラー、署名ファイル、自動アップデート用 `latest.json` が GitHub Releases に自動公開されます。
 
 ### 初回セットアップ（GitHub Secrets 登録）
 1. GitHub リポジトリの **Settings → Secrets and variables → Actions → New repository secret** を開く
