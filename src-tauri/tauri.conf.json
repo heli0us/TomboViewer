@@ -44,7 +44,7 @@
       {
         "ext": ["tif", "tiff"],
         "name": "TIFF Image",
-        "description": "TIFF 画像ドキュメント",
+        "description": "TIFF Image Document",
         "mimeType": "image/tiff",
         "role": "Editor",
         "contentTypes": ["public.tiff"]
