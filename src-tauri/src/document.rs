@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tiff::encoder::colortype::{Gray8, RGB8, RGBA8};
@@ -95,7 +96,7 @@ pub enum ExportCompression {
 
 impl Default for ExportCompression {
     fn default() -> Self {
-        Self::Deflate
+        Self::Uncompressed
     }
 }
 
@@ -111,7 +112,8 @@ impl ExportCompression {
 
     fn predictor(self) -> Predictor {
         match self {
-            Self::Deflate | Self::Lzw => Predictor::Horizontal,
+            // Deflate のみ高圧縮のため水平予測を使用。LZW/PackBits/非圧縮は古いOffice/MODI等の互換性最優先で None
+            Self::Deflate => Predictor::Horizontal,
             _ => Predictor::None,
         }
     }
@@ -217,6 +219,10 @@ impl InnerDoc {
 pub struct AppState {
     pub engine: Arc<TiffEngine>,
     doc: Mutex<InnerDoc>,
+    /// 起動引数やOS関連付け(macOS Opened / Windows D&D)から渡された未処理ファイルパス
+    pending_open_paths: Mutex<Vec<String>>,
+    /// フロントエンドがイベント受信準備完了したかどうか
+    frontend_ready: AtomicBool,
 }
 
 impl AppState {
@@ -224,7 +230,33 @@ impl AppState {
         Self {
             engine: Arc::new(TiffEngine::new()),
             doc: Mutex::new(InnerDoc::new()),
+            pending_open_paths: Mutex::new(Vec::new()),
+            frontend_ready: AtomicBool::new(false),
         }
+    }
+
+    /// 外部起動（ダブルクリック / ショートカットへのD&D / Dock D&D）のファイルパスをキューへ積む
+    pub fn push_pending_open_paths(&self, paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut queue = self.pending_open_paths.lock();
+        for p in paths {
+            if !queue.contains(&p) {
+                queue.push(p);
+            }
+        }
+    }
+
+    /// フロントエンド準備完了をマークし、溜まっている起動時ファイルパスを取り出す
+    pub fn take_pending_open_paths(&self) -> Vec<String> {
+        self.frontend_ready.store(true, Ordering::SeqCst);
+        let mut queue = self.pending_open_paths.lock();
+        std::mem::take(&mut *queue)
+    }
+
+    pub fn is_frontend_ready(&self) -> bool {
+        self.frontend_ready.load(Ordering::SeqCst)
     }
 
     /// 1つ以上のTIFFファイルを新規ドキュメントとして開く（複数指定時は自動結合して開く）

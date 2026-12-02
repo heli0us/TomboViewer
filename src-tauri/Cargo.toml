@@ -1,6 +1,6 @@
 [package]
 name = "tombo-viewer"
-version = "1.1.0"
+version = "1.2.0"
 description = "超高速マルチページTIFFビューワー＆エディター"
 authors = ["TomboViewer"]
 edition = "2021"
@@ -28,6 +28,7 @@ uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
+tauri-plugin-single-instance = "2"
 
 [profile.dev.package."*"]
 opt-level = 3

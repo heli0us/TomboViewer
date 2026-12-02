@@ -74,7 +74,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   defaultZoom: "fit",
   readingDirection: "ltr",
   coverSingle: true,
-  defaultCompression: "deflate",
+  defaultCompression: "uncompressed",
   autoCheckUpdate: true,
 };
 

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import {
@@ -103,7 +104,7 @@ export default function App() {
   const [activePrintJob, setActivePrintJob] = useState<PreparedPrintJob | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
-  const [appVersion, setAppVersion] = useState("1.1.0");
+  const [appVersion, setAppVersion] = useState("1.2.0");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
@@ -267,6 +268,53 @@ export default function App() {
     if (!doc || doc.pages.length === 0) return;
     api.prefetchAround(currentIndex, 5).catch(() => {});
   }, [doc, currentIndex]);
+
+  const applySnapshotRef = useRef(applySnapshot);
+  applySnapshotRef.current = applySnapshot;
+  const applyDefaultZoomRef = useRef(applyDefaultZoom);
+  applyDefaultZoomRef.current = applyDefaultZoom;
+
+  // OS関連付けダブルクリック / ショートカットへのD&D / Dock D&D で渡されたファイルを受信して開く
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+
+    const openIncomingPaths = async (paths: string[]) => {
+      if (!paths || paths.length === 0 || cancelled) return;
+      setIsBusy(true);
+      try {
+        const snap = await api.openFiles(paths);
+        if (!cancelled) {
+          applySnapshotRef.current(snap, 0);
+          applyDefaultZoomRef.current();
+        }
+      } catch (err) {
+        if (!cancelled) pushToast("error", String(err));
+      } finally {
+        if (!cancelled) setIsBusy(false);
+      }
+    };
+
+    (async () => {
+      try {
+        unlisten = await listen<string[]>("open-files-requested", (event) => {
+          openIncomingPaths(event.payload);
+        });
+        // リスナー登録完了後に、起動時点で保留されていたファイルパスを取り出して開く
+        const pending = await api.takePendingOpenFiles();
+        if (pending.length > 0) {
+          await openIncomingPaths(pending);
+        }
+      } catch {
+        // ブラウザ単体プレビュー時などはスキップ
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (unlisten) unlisten();
+    };
+  }, [pushToast]);
 
   // Tauri ネイティブファイルドラッグ＆ドロップ（フルパス取得して即オープン/結合）
   useEffect(() => {
@@ -595,13 +643,14 @@ export default function App() {
   );
 
   const handleSaveAs = useCallback(
-    async (compression: ExportCompression = "deflate") => {
+    async (compression?: ExportCompression) => {
+      const comp = compression ?? settings.defaultCompression;
       const defaultPath = doc?.filePath ?? "document.tif";
       const dest = await pickSaveTiffPath(defaultPath);
       if (!dest) return;
       try {
         setIsBusy(true);
-        const res = await api.saveDocument(dest, compression);
+        const res = await api.saveDocument(dest, comp);
         applySnapshot(res.snapshot, currentIndex);
         pushToast("success", `別名で保存しました（${res.pageCount} ページ）`);
       } catch (err) {
@@ -610,18 +659,19 @@ export default function App() {
         setIsBusy(false);
       }
     },
-    [doc, applySnapshot, currentIndex, pushToast]
+    [doc, settings.defaultCompression, applySnapshot, currentIndex, pushToast]
   );
 
   const handleExtractIds = useCallback(
-    async (pageIds: string[], compression: ExportCompression = "deflate") => {
+    async (pageIds: string[], compression?: ExportCompression) => {
+      const comp = compression ?? settings.defaultCompression;
       if (pageIds.length === 0) return;
       const base = (doc?.fileName ?? "extracted").replace(/\.(tiff?|TIFF?)$/, "");
       const dest = await pickSaveTiffPath(`${base}_extracted.tif`);
       if (!dest) return;
       try {
         setIsBusy(true);
-        const res = await api.exportSelectedPages(pageIds, dest, compression);
+        const res = await api.exportSelectedPages(pageIds, dest, comp);
         pushToast("success", `${res.totalPagesWritten} ページを抽出保存しました`);
       } catch (err) {
         pushToast("error", String(err));
@@ -629,7 +679,7 @@ export default function App() {
         setIsBusy(false);
       }
     },
-    [doc, pushToast]
+    [doc, settings.defaultCompression, pushToast]
   );
 
   const handleExtractSelected = useCallback(
@@ -777,7 +827,7 @@ export default function App() {
           id: "extract",
           label: count > 1 ? `選択 ${count} 頁を新規TIFFへ抽出...` : "この頁を新規TIFFへ抽出...",
           icon: <Scissors className="w-3.5 h-3.5 text-amber-400" />,
-          onSelect: () => handleExtractIds(targetIds, "deflate"),
+          onSelect: () => handleExtractIds(targetIds),
         },
         {
           id: "split-modal",
@@ -1456,6 +1506,7 @@ export default function App() {
           doc={doc}
           currentIndex={currentIndex}
           selectedIds={orderedSelectedIds}
+          defaultCompression={settings.defaultCompression}
           onClose={() => setShowSplitModal(false)}
           onExecuteExtract={handleExtractSelected}
           onExecuteSplitAt={handleSplitAt}
@@ -1466,6 +1517,7 @@ export default function App() {
       {showSaveModal && doc && (
         <SaveModal
           doc={doc}
+          defaultCompression={settings.defaultCompression}
           onClose={() => setShowSaveModal(false)}
           onSaveOverwrite={handleSaveOverwrite}
           onSaveAs={handleSaveAs}

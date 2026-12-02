@@ -4,24 +4,24 @@ import type { DocumentSnapshot, ExportCompression } from "../types";
 
 const COMPRESSION_OPTIONS: { value: ExportCompression; label: string; desc: string }[] = [
   {
-    value: "deflate",
-    label: "Deflate (推奨)",
-    desc: "高圧縮・無劣化・高速。スキャン文書とカラー両方に最適",
+    value: "uncompressed",
+    label: "非圧縮 (最高互換・標準)",
+    desc: "古いOffice・Windows標準ツールを含め最も確実に開けます",
   },
   {
     value: "lzw",
-    label: "LZW",
-    desc: "幅広い旧来ソフトとの互換性が高い無劣化圧縮",
+    label: "LZW (互換・軽量)",
+    desc: "高い互換性を保ちつつファイルサイズを抑えます",
   },
   {
     value: "packbits",
     label: "PackBits",
-    desc: "軽量ランレングス圧縮（書き出し超高速）",
+    desc: "TIFF 6.0 標準の軽量圧縮（書き出し高速）",
   },
   {
-    value: "uncompressed",
-    label: "非圧縮",
-    desc: "圧縮なし（ファイルサイズは大きいが最大互換）",
+    value: "deflate",
+    label: "Deflate (高圧縮)",
+    desc: "最小サイズですが一部古いソフトでは開けない場合があります",
   },
 ];
 
@@ -29,6 +29,7 @@ interface SplitModalProps {
   doc: DocumentSnapshot;
   currentIndex: number;
   selectedIds: string[];
+  defaultCompression: ExportCompression;
   onClose: () => void;
   onExecuteExtract: (compression: ExportCompression) => Promise<void>;
   onExecuteSplitAt: (
@@ -47,6 +48,7 @@ export const SplitModal: React.FC<SplitModalProps> = ({
   doc,
   currentIndex,
   selectedIds,
+  defaultCompression,
   onClose,
   onExecuteExtract,
   onExecuteSplitAt,
@@ -61,7 +63,7 @@ export const SplitModal: React.FC<SplitModalProps> = ({
   );
   const [everyN, setEveryN] = useState(1);
   const [baseName, setBaseName] = useState(defaultStem);
-  const [compression, setCompression] = useState<ExportCompression>("deflate");
+  const [compression, setCompression] = useState<ExportCompression>(defaultCompression);
   const [submitting, setSubmitting] = useState(false);
 
   const handleRun = async () => {
@@ -237,6 +239,7 @@ export const SplitModal: React.FC<SplitModalProps> = ({
 
 interface SaveModalProps {
   doc: DocumentSnapshot;
+  defaultCompression: ExportCompression;
   onClose: () => void;
   onSaveOverwrite: (compression: ExportCompression) => Promise<void>;
   onSaveAs: (compression: ExportCompression) => Promise<void>;
@@ -244,11 +247,12 @@ interface SaveModalProps {
 
 export const SaveModal: React.FC<SaveModalProps> = ({
   doc,
+  defaultCompression,
   onClose,
   onSaveOverwrite,
   onSaveAs,
 }) => {
-  const [compression, setCompression] = useState<ExportCompression>("deflate");
+  const [compression, setCompression] = useState<ExportCompression>(defaultCompression);
   const [submitting, setSubmitting] = useState(false);
 
   const run = async (fn: (c: ExportCompression) => Promise<void>) => {

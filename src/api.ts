@@ -102,7 +102,10 @@ export const api = {
   prefetchAround: (centerIndex: number, radius = 4) =>
     invoke<void>("prefetch_around", { centerIndex, radius }),
   getCacheStats: () => invoke<CacheStats>("get_cache_stats"),
-  saveDocument: (destPath?: string | null, compression: ExportCompression = "deflate") =>
+  saveDocument: (
+    destPath?: string | null,
+    compression: ExportCompression = "uncompressed"
+  ) =>
     invoke<SaveResult>("save_document", {
       destPath: destPath ?? null,
       compression,
@@ -110,7 +113,7 @@ export const api = {
   exportSelectedPages: (
     pageIds: string[],
     destPath: string,
-    compression: ExportCompression = "deflate"
+    compression: ExportCompression = "uncompressed"
   ) =>
     invoke<SplitResult>("export_selected_pages", {
       pageIds,
@@ -121,7 +124,7 @@ export const api = {
     splitIndex: number,
     outputDir: string,
     baseName: string,
-    compression: ExportCompression = "deflate"
+    compression: ExportCompression = "uncompressed"
   ) =>
     invoke<SplitResult>("split_at_index", {
       splitIndex,
@@ -133,7 +136,7 @@ export const api = {
     pagesPerFile: number,
     outputDir: string,
     baseName: string,
-    compression: ExportCompression = "deflate"
+    compression: ExportCompression = "uncompressed"
   ) =>
     invoke<SplitResult>("split_every_n", {
       pagesPerFile,
@@ -146,4 +149,5 @@ export const api = {
   printWebview: () => invoke<void>("print_webview"),
   setWindowTheme: (theme: "system" | "light" | "dark") =>
     invoke<void>("set_window_theme", { theme }),
+  takePendingOpenFiles: () => invoke<string[]>("take_pending_open_files"),
 };

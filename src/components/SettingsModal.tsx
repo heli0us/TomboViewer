@@ -205,16 +205,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 {/* 保存時のデフォルト圧縮 */}
                 <Section
-                  title="上書き保存の圧縮方式"
-                  desc="ツールバーの「保存」および Cmd/Ctrl+S に適用されます"
+                  title="保存時のデフォルト圧縮方式"
+                  desc="古いOffice等との互換性重視なら「非圧縮」または「LZW」がおすすめです"
                 >
                   <div className="grid grid-cols-4 gap-1.5">
                     {(
                       [
-                        { v: "deflate", label: "Deflate" },
+                        { v: "uncompressed", label: "非圧縮" },
                         { v: "lzw", label: "LZW" },
                         { v: "packbits", label: "PackBits" },
-                        { v: "uncompressed", label: "非圧縮" },
+                        { v: "deflate", label: "Deflate" },
                       ] as { v: ExportCompression; label: string }[]
                     ).map((opt) => (
                       <ChoiceBtn
