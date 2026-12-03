@@ -1,10 +1,16 @@
-import React, { useMemo, useState } from "react";
-import { Loader2, Printer, X } from "lucide-react";
-import { getPageImageUrl, getThumbImageUrl } from "../api";
-import type { DocumentSnapshot, PageItem } from "../types";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Loader2, Printer, RefreshCw, Send, SlidersHorizontal, X } from "lucide-react";
+import { api, getPageImageUrl, getThumbImageUrl } from "../api";
+import type {
+  DirectPrintResult,
+  DocumentSnapshot,
+  PageItem,
+  PrintDuplex,
+  PrinterInfo,
+} from "../types";
 
 export type PaperSize = "A4" | "A3" | "B5" | "Letter";
-export type PaperOrientation = "portrait" | "landscape";
+export type PaperOrientation = "auto" | "portrait" | "landscape";
 export type PrintMargin = "normal" | "narrow" | "none";
 
 export interface PreparedPrintJob {
@@ -14,7 +20,7 @@ export interface PreparedPrintJob {
     blobUrl: string;
   }[];
   paperSize: PaperSize;
-  orientation: PaperOrientation;
+  orientation: "portrait" | "landscape";
   margin: PrintMargin;
   showPageNumber: boolean;
 }
@@ -24,8 +30,11 @@ interface PrintModalProps {
   currentIndex: number;
   selectedIds: string[];
   onClose: () => void;
-  onStartPrint: (job: PreparedPrintJob) => Promise<void>;
+  onStartDialogPrint: (job: PreparedPrintJob) => Promise<void>;
+  onDirectPrintDone: (res: DirectPrintResult) => void;
 }
+
+const LAST_PRINTER_KEY = "tomboviewer-last-printer";
 
 const PAPER_SIZES: { value: PaperSize; label: string; mm: string }[] = [
   { value: "A4", label: "A4", mm: "210 × 297 mm" },
@@ -57,7 +66,8 @@ export const PrintModal: React.FC<PrintModalProps> = ({
   currentIndex,
   selectedIds,
   onClose,
-  onStartPrint,
+  onStartDialogPrint,
+  onDirectPrintDone,
 }) => {
   const [scope, setScope] = useState<"all" | "current" | "selected" | "custom">(
     selectedIds.length > 1 ? "selected" : "all"
@@ -66,23 +76,49 @@ export const PrintModal: React.FC<PrintModalProps> = ({
     doc.pages.length > 1 ? `1-${doc.pages.length}` : "1"
   );
   const [paperSize, setPaperSize] = useState<PaperSize>("A4");
-
-  // 初期向きは最初のページの縦横に自動合わせ
-  const firstPage = doc.pages[currentIndex] ?? doc.pages[0];
-  const initialLandscape = firstPage
-    ? (firstPage.rotation % 180 === 90
-        ? firstPage.height > firstPage.width
-        : firstPage.width > firstPage.height)
-    : false;
-  const [orientation, setOrientation] = useState<PaperOrientation>(
-    initialLandscape ? "landscape" : "portrait"
-  );
+  const [orientation, setOrientation] = useState<PaperOrientation>("auto");
   const [margin, setMargin] = useState<PrintMargin>("normal");
+  const [copies, setCopies] = useState(1);
+  const [duplex, setDuplex] = useState<PrintDuplex>("none");
   const [showPageNumber, setShowPageNumber] = useState(false);
 
-  const [preparing, setPreparing] = useState(false);
+  // プリンタ一覧
+  const [printers, setPrinters] = useState<PrinterInfo[]>([]);
+  const [selectedPrinter, setSelectedPrinter] = useState("");
+  const [loadingPrinters, setLoadingPrinters] = useState(true);
+
+  const [busyMode, setBusyMode] = useState<null | "direct" | "dialog">(null);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const fetchPrinters = useCallback(async () => {
+    setLoadingPrinters(true);
+    try {
+      const list = await api.listPrinters();
+      setPrinters(list);
+      if (list.length > 0) {
+        let saved = "";
+        try {
+          saved = localStorage.getItem(LAST_PRINTER_KEY) ?? "";
+        } catch {
+          // ignore
+        }
+        const matchedSaved = list.find((p) => p.name === saved);
+        const def = list.find((p) => p.isDefault);
+        setSelectedPrinter(matchedSaved?.name ?? def?.name ?? list[0].name);
+      } else {
+        setSelectedPrinter("");
+      }
+    } catch {
+      setPrinters([]);
+    } finally {
+      setLoadingPrinters(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchPrinters();
+  }, [fetchPrinters]);
 
   const targetEntries = useMemo(() => {
     const selectedSet = new Set(selectedIds);
@@ -106,9 +142,40 @@ export const PrintModal: React.FC<PrintModalProps> = ({
     return entries;
   }, [scope, customRange, doc.pages, currentIndex, selectedIds]);
 
-  const handlePrint = async () => {
+  /** ダイアログを介さずプリンタのスプーラーへ直接送信 */
+  const handleDirectPrint = async () => {
+    if (targetEntries.length === 0 || !selectedPrinter) return;
+    setBusyMode("direct");
+    setErrorMsg(null);
+    try {
+      try {
+        localStorage.setItem(LAST_PRINTER_KEY, selectedPrinter);
+      } catch {
+        // ignore
+      }
+      const res = await api.printDirect({
+        printerName: selectedPrinter,
+        pageIds: targetEntries.map((e) => e.page.id),
+        paperSize,
+        orientation,
+        margin,
+        copies: Math.max(1, Math.min(99, copies)),
+        duplex,
+        jobTitle: doc.fileName ?? "TomboViewer",
+      });
+      onDirectPrintDone(res);
+      onClose();
+    } catch (err) {
+      setErrorMsg(String(err));
+    } finally {
+      setBusyMode(null);
+    }
+  };
+
+  /** OS標準の印刷ダイアログ（詳細ドライバ設定 / macOS PDF保存用） */
+  const handleDialogPrint = async () => {
     if (targetEntries.length === 0) return;
-    setPreparing(true);
+    setBusyMode("dialog");
     setErrorMsg(null);
     setProgress({ done: 0, total: targetEntries.length });
 
@@ -116,8 +183,6 @@ export const PrintModal: React.FC<PrintModalProps> = ({
     try {
       const prepared: PreparedPrintJob["pages"] = new Array(targetEntries.length);
       let completed = 0;
-
-      // 4並列で回転適用済みフル解像度PNGをプリロード＆デコード完了させて白紙印刷を防止
       const concurrency = 4;
       let cursor = 0;
 
@@ -134,7 +199,6 @@ export const PrintModal: React.FC<PrintModalProps> = ({
           const blobUrl = URL.createObjectURL(blob);
           createdUrls.push(blobUrl);
 
-          // ブラウザ側デコードまで事前完了させる
           const img = new Image();
           img.src = blobUrl;
           await img.decode().catch(() => {});
@@ -153,10 +217,22 @@ export const PrintModal: React.FC<PrintModalProps> = ({
         Array.from({ length: Math.min(concurrency, targetEntries.length) }, () => worker())
       );
 
-      await onStartPrint({
+      const first = targetEntries[0].page;
+      const autoLandscape =
+        first.rotation % 180 === 90
+          ? first.height > first.width
+          : first.width > first.height;
+      const resolvedOrient: "portrait" | "landscape" =
+        orientation === "auto"
+          ? autoLandscape
+            ? "landscape"
+            : "portrait"
+          : orientation;
+
+      await onStartDialogPrint({
         pages: prepared,
         paperSize,
-        orientation,
+        orientation: resolvedOrient,
         margin,
         showPageNumber,
       });
@@ -165,14 +241,16 @@ export const PrintModal: React.FC<PrintModalProps> = ({
       createdUrls.forEach((u) => URL.revokeObjectURL(u));
       setErrorMsg(String(err));
     } finally {
-      setPreparing(false);
+      setBusyMode(null);
     }
   };
+
+  const isBusy = busyMode !== null;
 
   return (
     <div
       className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 no-print"
-      onClick={() => !preparing && onClose()}
+      onClick={() => !isBusy && onClose()}
     >
       <div
         className="w-full max-w-xl rounded-2xl bg-zinc-900 border border-zinc-700/80 shadow-2xl overflow-hidden"
@@ -181,11 +259,11 @@ export const PrintModal: React.FC<PrintModalProps> = ({
         <div className="px-5 py-3.5 border-b border-zinc-800 flex items-center justify-between">
           <h2 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
             <Printer className="w-4 h-4 text-sky-400" />
-            マルチページ TIFF 印刷
+            印刷
           </h2>
           <button
             type="button"
-            disabled={preparing}
+            disabled={isBusy}
             onClick={onClose}
             className="p-1 rounded-md text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer disabled:opacity-30"
           >
@@ -193,10 +271,67 @@ export const PrintModal: React.FC<PrintModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
+          {/* 送信先プリンタ＆部数 */}
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_92px] gap-3">
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs font-medium text-zinc-300">
+                  送信先プリンタ（直接印刷）
+                </label>
+                <button
+                  type="button"
+                  disabled={loadingPrinters || isBusy}
+                  onClick={fetchPrinters}
+                  className="text-[11px] text-zinc-400 hover:text-sky-300 flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingPrinters ? "animate-spin" : ""}`} />
+                  更新
+                </button>
+              </div>
+              {loadingPrinters ? (
+                <div className="h-9 px-3 rounded-lg bg-zinc-950 border border-zinc-800 flex items-center gap-2 text-xs text-zinc-400">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400" />
+                  プリンタを検索中...
+                </div>
+              ) : printers.length === 0 ? (
+                <div className="h-9 px-3 rounded-lg bg-zinc-950 border border-zinc-800 flex items-center text-xs text-zinc-500">
+                  登録されたプリンタが見つかりません（OS印刷ダイアログを使用できます）
+                </div>
+              ) : (
+                <select
+                  value={selectedPrinter}
+                  onChange={(e) => setSelectedPrinter(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-zinc-100 focus:outline-none focus:border-sky-500 cursor-pointer"
+                >
+                  {printers.map((p) => (
+                    <option key={p.name} value={p.name}>
+                      {p.name}
+                      {p.isDefault ? "（既定）" : ""}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-zinc-300 mb-1.5">部数</label>
+              <input
+                type="number"
+                min={1}
+                max={99}
+                value={copies}
+                onChange={(e) =>
+                  setCopies(Math.max(1, Math.min(99, Number(e.target.value) || 1)))
+                }
+                className="w-full h-9 px-3 rounded-lg bg-zinc-950 border border-zinc-700 text-xs font-mono text-zinc-100 focus:outline-none focus:border-sky-500"
+              />
+            </div>
+          </div>
+
           {/* 印刷対象ページ */}
           <div>
-            <div className="text-xs font-medium text-zinc-300 mb-2">印刷するページ</div>
+            <div className="text-xs font-medium text-zinc-300 mb-1.5">印刷するページ</div>
             <div className="grid grid-cols-4 gap-1.5 bg-zinc-950 p-1 rounded-lg border border-zinc-800">
               <ScopeTab active={scope === "all"} onClick={() => setScope("all")}>
                 全頁 ({doc.pages.length})
@@ -235,37 +370,48 @@ export const PrintModal: React.FC<PrintModalProps> = ({
           {/* 印刷対象プレビューストリップ */}
           <div className="rounded-xl bg-zinc-950/80 border border-zinc-800 p-3">
             <div className="flex items-center justify-between text-[11px] text-zinc-400 mb-2">
-              <span>印刷プレビュー（回転補正を自動反映）</span>
-              <span className="font-mono text-sky-300">計 {targetEntries.length} ページ</span>
+              <span>対象プレビュー</span>
+              <span className="font-mono text-sky-300">
+                {targetEntries.length} 頁 × {copies} 部
+              </span>
             </div>
             {targetEntries.length === 0 ? (
-              <div className="h-20 flex items-center justify-center text-xs text-rose-300">
+              <div className="h-16 flex items-center justify-center text-xs text-rose-300">
                 印刷対象ページがありません。範囲を確認してください。
               </div>
             ) : (
               <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                {targetEntries.slice(0, 8).map(({ page, pageNumber }) => (
-                  <div
-                    key={`${page.id}-${pageNumber}`}
-                    className="shrink-0 w-16 flex flex-col items-center"
-                  >
+                {targetEntries.slice(0, 8).map(({ page, pageNumber }) => {
+                  const pageIsLandscape =
+                    page.rotation % 180 === 90
+                      ? page.height > page.width
+                      : page.width > page.height;
+                  const boxLandscape =
+                    orientation === "landscape" ||
+                    (orientation === "auto" && pageIsLandscape);
+                  return (
                     <div
-                      className={`w-14 ${
-                        orientation === "landscape" ? "h-11" : "h-20"
-                      } bg-white rounded-xs shadow flex items-center justify-center overflow-hidden p-1`}
+                      key={`${page.id}-${pageNumber}`}
+                      className="shrink-0 w-16 flex flex-col items-center"
                     >
-                      <img
-                        src={getThumbImageUrl(page.sourceId, page.sourcePageIndex, 160)}
-                        alt={`P.${pageNumber}`}
-                        className="max-w-full max-h-full object-contain"
-                        style={{ transform: `rotate(${page.rotation}deg)` }}
-                      />
+                      <div
+                        className={`w-14 ${
+                          boxLandscape ? "h-11" : "h-18"
+                        } bg-white rounded-xs shadow flex items-center justify-center overflow-hidden p-1`}
+                      >
+                        <img
+                          src={getThumbImageUrl(page.sourceId, page.sourcePageIndex, 160)}
+                          alt={`P.${pageNumber}`}
+                          className="max-w-full max-h-full object-contain"
+                          style={{ transform: `rotate(${page.rotation}deg)` }}
+                        />
+                      </div>
+                      <span className="mt-1 text-[10px] font-mono text-zinc-400">
+                        P.{pageNumber}
+                      </span>
                     </div>
-                    <span className="mt-1 text-[10px] font-mono text-zinc-400">
-                      P.{pageNumber}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
                 {targetEntries.length > 8 && (
                   <div className="shrink-0 px-2.5 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-zinc-400">
                     +{targetEntries.length - 8} 頁
@@ -275,44 +421,73 @@ export const PrintModal: React.FC<PrintModalProps> = ({
             )}
           </div>
 
-          {/* 用紙サイズ＆向き */}
+          {/* 用紙サイズ＆向き・余白・両面 */}
           <div className="grid grid-cols-2 gap-3">
-            <div>
-              <div className="text-xs font-medium text-zinc-300 mb-1.5">用紙サイズ</div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {PAPER_SIZES.map((p) => (
-                  <button
-                    key={p.value}
-                    type="button"
-                    onClick={() => setPaperSize(p.value)}
-                    className={`px-2.5 py-1.5 rounded-lg border text-left cursor-pointer transition-colors ${
-                      paperSize === p.value
-                        ? "bg-sky-500/15 border-sky-400/80 text-zinc-100"
-                        : "bg-zinc-950/60 border-zinc-800 text-zinc-400 hover:border-zinc-700"
-                    }`}
+            <div className="space-y-3">
+              <div>
+                <div className="text-xs font-medium text-zinc-300 mb-1.5">用紙サイズ</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {PAPER_SIZES.map((p) => (
+                    <button
+                      key={p.value}
+                      type="button"
+                      onClick={() => setPaperSize(p.value)}
+                      className={`px-2.5 py-1.5 rounded-lg border text-left cursor-pointer transition-colors ${
+                        paperSize === p.value
+                          ? "bg-sky-500/15 border-sky-400/80 text-zinc-100"
+                          : "bg-zinc-950/60 border-zinc-800 text-zinc-400 hover:border-zinc-700"
+                      }`}
+                    >
+                      <div className="text-xs font-semibold">{p.label}</div>
+                      <div className="text-[10px] text-zinc-500 font-mono">{p.mm}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs font-medium text-zinc-300 mb-1.5">両面印刷</div>
+                <div className="grid grid-cols-3 gap-1">
+                  <OptionChip active={duplex === "none"} onClick={() => setDuplex("none")}>
+                    片面
+                  </OptionChip>
+                  <OptionChip
+                    active={duplex === "long_edge"}
+                    onClick={() => setDuplex("long_edge")}
                   >
-                    <div className="text-xs font-semibold">{p.label}</div>
-                    <div className="text-[10px] text-zinc-500 font-mono">{p.mm}</div>
-                  </button>
-                ))}
+                    長辺とじ
+                  </OptionChip>
+                  <OptionChip
+                    active={duplex === "short_edge"}
+                    onClick={() => setDuplex("short_edge")}
+                  >
+                    短辺とじ
+                  </OptionChip>
+                </div>
               </div>
             </div>
 
             <div className="space-y-3">
               <div>
                 <div className="text-xs font-medium text-zinc-300 mb-1.5">用紙の向き</div>
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-3 gap-1">
+                  <OptionChip
+                    active={orientation === "auto"}
+                    onClick={() => setOrientation("auto")}
+                  >
+                    自動
+                  </OptionChip>
                   <OptionChip
                     active={orientation === "portrait"}
                     onClick={() => setOrientation("portrait")}
                   >
-                    縦 (Portrait)
+                    縦
                   </OptionChip>
                   <OptionChip
                     active={orientation === "landscape"}
                     onClick={() => setOrientation("landscape")}
                   >
-                    横 (Landscape)
+                    横
                   </OptionChip>
                 </div>
               </div>
@@ -327,31 +502,39 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                     狭め
                   </OptionChip>
                   <OptionChip active={margin === "none"} onClick={() => setMargin("none")}>
-                    余白なし
+                    なし
                   </OptionChip>
                 </div>
               </div>
+
+              <label className="flex items-center gap-2 text-xs text-zinc-400 cursor-pointer select-none pt-1">
+                <input
+                  type="checkbox"
+                  checked={showPageNumber}
+                  onChange={(e) => setShowPageNumber(e.target.checked)}
+                  className="rounded accent-sky-500 cursor-pointer"
+                />
+                <span>ダイアログ印刷時に頁番号を印字</span>
+              </label>
             </div>
           </div>
 
-          {/* オプション */}
-          <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={showPageNumber}
-              onChange={(e) => setShowPageNumber(e.target.checked)}
-              className="rounded accent-sky-500 cursor-pointer"
-            />
-            <span>各ページの下部にページ番号（P.X / N）を印字する</span>
-          </label>
-
           {/* 進捗・エラー表示 */}
-          {preparing && (
+          {busyMode === "direct" && (
+            <div className="rounded-lg bg-sky-950/50 border border-sky-500/30 p-3 flex items-center gap-2 text-xs text-sky-200">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              <span>
+                「{selectedPrinter}」へ {targetEntries.length} ページを送信しています...
+              </span>
+            </div>
+          )}
+
+          {busyMode === "dialog" && (
             <div className="rounded-lg bg-sky-950/50 border border-sky-500/30 p-3 space-y-1.5">
               <div className="flex items-center justify-between text-xs text-sky-200">
                 <span className="flex items-center gap-1.5">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  高解像度印刷データを準備中...
+                  印刷データを準備中...
                 </span>
                 <span className="font-mono">
                   {progress.done} / {progress.total} 頁
@@ -377,14 +560,22 @@ export const PrintModal: React.FC<PrintModalProps> = ({
           )}
 
           {/* フッターボタン */}
-          <div className="pt-2 flex items-center justify-between gap-2 border-t border-zinc-800">
-            <span className="text-[11px] text-zinc-500">
-              ※ macOS 印刷パネル左下の「PDF」から PDF 保存も可能です
-            </span>
+          <div className="pt-2 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800">
+            <button
+              type="button"
+              disabled={isBusy || targetEntries.length === 0}
+              onClick={handleDialogPrint}
+              title="詳細なプリンタドライバ設定や macOS の PDF 保存を使う場合"
+              className="h-9 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              OS印刷ダイアログ...
+            </button>
+
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                disabled={preparing}
+                disabled={isBusy}
                 onClick={onClose}
                 className="h-9 px-4 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer disabled:opacity-40"
               >
@@ -392,12 +583,12 @@ export const PrintModal: React.FC<PrintModalProps> = ({
               </button>
               <button
                 type="button"
-                disabled={preparing || targetEntries.length === 0}
-                onClick={handlePrint}
+                disabled={isBusy || targetEntries.length === 0 || !selectedPrinter}
+                onClick={handleDirectPrint}
                 className="h-9 px-4 rounded-lg bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                <Printer className="w-4 h-4" />
-                {preparing ? "準備中..." : "印刷ダイアログを開く"}
+                <Send className="w-3.5 h-3.5" />
+                {busyMode === "direct" ? "送信中..." : "そのまま印刷"}
               </button>
             </div>
           </div>
@@ -407,7 +598,7 @@ export const PrintModal: React.FC<PrintModalProps> = ({
   );
 };
 
-/** `@media print` 時のみ画面に出現する印刷シート本体 */
+/** `@media print` 時のみ画面に出現する印刷シート本体（OS印刷ダイアログ用） */
 export const PrintSheet: React.FC<{ job: PreparedPrintJob | null }> = ({ job }) => {
   if (!job) return null;
 

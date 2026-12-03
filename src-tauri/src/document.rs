@@ -327,6 +327,15 @@ impl AppState {
         self.doc.lock().snapshot(0)
     }
 
+    /// 指定されたページIDの順番通りに PageItem のコピーを取得（ダイレクト印刷用）
+    pub fn resolve_pages_in_order(&self, page_ids: &[String]) -> Vec<PageItem> {
+        let doc = self.doc.lock();
+        page_ids
+            .iter()
+            .filter_map(|id| doc.pages.iter().find(|p| &p.id == id).cloned())
+            .collect()
+    }
+
     /// 他のTIFFファイルを現在のドキュメントへ結合（insert_index が None なら末尾）
     pub fn merge_files(
         &self,

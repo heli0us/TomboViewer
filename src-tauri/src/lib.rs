@@ -1,10 +1,12 @@
 mod document;
 mod ojpeg;
+mod printer;
 mod sample_gen;
 mod tiff_engine;
 mod window_state;
 
 use document::{AppState, DocumentSnapshot, ExportCompression, SaveResult, SplitResult};
+use printer::{DirectPrintRequest, DirectPrintResult, PrinterInfo};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::http::{header, Response, StatusCode};
@@ -194,6 +196,29 @@ fn print_webview(window: tauri::WebviewWindow) -> Result<(), String> {
     window
         .print()
         .map_err(|e| format!("印刷ダイアログの起動に失敗しました: {e}"))
+}
+
+/// OS に登録されているプリンタ一覧を取得
+#[tauri::command]
+async fn list_printers() -> Result<Vec<PrinterInfo>, String> {
+    tauri::async_runtime::spawn_blocking(printer::list_printers)
+        .await
+        .map_err(|e| format!("プリンタ取得タスクエラー: {e}"))?
+}
+
+/// 印刷ダイアログを経由せず、指定プリンタのスプーラーへ直接マルチページ印刷を送信
+#[tauri::command]
+async fn print_direct(
+    state: State<'_, Arc<AppState>>,
+    request: DirectPrintRequest,
+) -> Result<DirectPrintResult, String> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let pages = state.resolve_pages_in_order(&request.page_ids);
+        printer::print_pages_direct(&state.engine, &pages, &request)
+    })
+    .await
+    .map_err(|e| format!("ダイレクト印刷タスクエラー: {e}"))?
 }
 
 /// ウィンドウのネイティブテーマ（ライト / ダーク / システム連動）を同期
@@ -405,6 +430,8 @@ pub fn run() {
             split_every_n,
             create_and_open_sample,
             print_webview,
+            list_printers,
+            print_direct,
             set_window_theme,
             take_pending_open_files,
         ])

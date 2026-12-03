@@ -2,8 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   CacheStats,
+  DirectPrintRequest,
+  DirectPrintResult,
   DocumentSnapshot,
   ExportCompression,
+  PrinterInfo,
   SaveResult,
   SplitResult,
 } from "./types";
@@ -147,6 +150,9 @@ export const api = {
   createAndOpenSample: (pageCount = 20) =>
     invoke<DocumentSnapshot>("create_and_open_sample", { pageCount }),
   printWebview: () => invoke<void>("print_webview"),
+  listPrinters: () => invoke<PrinterInfo[]>("list_printers"),
+  printDirect: (request: DirectPrintRequest) =>
+    invoke<DirectPrintResult>("print_direct", { request }),
   setWindowTheme: (theme: "system" | "light" | "dark") =>
     invoke<void>("set_window_theme", { theme }),
   takePendingOpenFiles: () => invoke<string[]>("take_pending_open_files"),

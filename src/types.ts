@@ -54,6 +54,31 @@ export interface SaveResult {
   snapshot: DocumentSnapshot;
 }
 
+export interface PrinterInfo {
+  name: string;
+  isDefault: boolean;
+  status: string;
+}
+
+export type PrintDuplex = "none" | "long_edge" | "short_edge";
+
+export interface DirectPrintRequest {
+  printerName: string;
+  pageIds: string[];
+  paperSize: "A4" | "A3" | "B5" | "Letter";
+  orientation: "auto" | "portrait" | "landscape";
+  margin: "normal" | "narrow" | "none";
+  copies: number;
+  duplex: PrintDuplex;
+  jobTitle?: string;
+}
+
+export interface DirectPrintResult {
+  printerName: string;
+  pagesSent: number;
+  copies: number;
+}
+
 export type ViewMode = "single" | "spread" | "grid";
 export type ZoomMode = "fit" | "width" | "custom";
 export type ReadingDirection = "ltr" | "rtl";

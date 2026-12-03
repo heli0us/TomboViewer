@@ -13,6 +13,7 @@ import {
   FilePlus2,
   FolderOpen,
   LayoutGrid,
+  Loader2,
   Maximize2,
   Printer,
   RotateCcw,
@@ -104,14 +105,26 @@ export default function App() {
   const [activePrintJob, setActivePrintJob] = useState<PreparedPrintJob | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
-  const [appVersion, setAppVersion] = useState("1.2.0");
+  const [appVersion, setAppVersion] = useState("1.3.0");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
 
-  const [isBusy, setIsBusy] = useState(false);
+  const [busyMessage, setBusyMessage] = useState<string | null>(null);
+  const [showBusyOverlay, setShowBusyOverlay] = useState(false);
+  const isBusy = busyMessage !== null;
   const [isDraggingExternal, setIsDraggingExternal] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  // 100ms未満で一瞬で終わるローカル処理ではチラつかせず、時間がかかる読み込み/保存でローディング表示を出す
+  useEffect(() => {
+    if (!busyMessage) {
+      setShowBusyOverlay(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowBusyOverlay(true), 100);
+    return () => window.clearTimeout(timer);
+  }, [busyMessage]);
 
   const docRef = useRef(doc);
   docRef.current = doc;
@@ -281,7 +294,7 @@ export default function App() {
 
     const openIncomingPaths = async (paths: string[]) => {
       if (!paths || paths.length === 0 || cancelled) return;
-      setIsBusy(true);
+      setBusyMessage("ファイルを読み込み中...");
       try {
         const snap = await api.openFiles(paths);
         if (!cancelled) {
@@ -291,7 +304,7 @@ export default function App() {
       } catch (err) {
         if (!cancelled) pushToast("error", String(err));
       } finally {
-        if (!cancelled) setIsBusy(false);
+        if (!cancelled) setBusyMessage(null);
       }
     };
 
@@ -337,11 +350,15 @@ export default function App() {
               pushToast("error", "TIFFファイル (.tif / .tiff) をドロップしてください");
               return;
             }
-            setIsBusy(true);
+            setBusyMessage(
+              docRef.current && docRef.current.pages.length > 0
+                ? "ファイルを結合中..."
+                : "ファイルを読み込み中..."
+            );
             try {
               const current = docRef.current;
               if (current && current.pages.length > 0) {
-                // 既に開いている場合は末尾に結合！
+                // 既に開いている場合は末尾に結合
                 const snap = await api.mergeFiles(tiffPaths, null);
                 applySnapshot(snap, current.pages.length);
                 pushToast(
@@ -355,7 +372,7 @@ export default function App() {
             } catch (err) {
               pushToast("error", String(err));
             } finally {
-              setIsBusy(false);
+              setBusyMessage(null);
             }
           }
         });
@@ -381,28 +398,28 @@ export default function App() {
     try {
       const paths = await pickOpenTiffFiles(true);
       if (paths.length === 0) return;
-      setIsBusy(true);
+      setBusyMessage("ファイルを読み込み中...");
       const snap = await api.openFiles(paths);
       applySnapshot(snap, 0);
       applyDefaultZoom();
     } catch (err) {
       pushToast("error", String(err));
     } finally {
-      setIsBusy(false);
+      setBusyMessage(null);
     }
   }, [applySnapshot, applyDefaultZoom, pushToast]);
 
   const handleOpenSinglePath = useCallback(
     async (path: string) => {
       try {
-        setIsBusy(true);
+        setBusyMessage("ファイルを読み込み中...");
         const snap = await api.openFiles([path]);
         applySnapshot(snap, 0);
         applyDefaultZoom();
       } catch (err) {
         pushToast("error", String(err));
       } finally {
-        setIsBusy(false);
+        setBusyMessage(null);
       }
     },
     [applySnapshot, applyDefaultZoom, pushToast]
@@ -413,7 +430,7 @@ export default function App() {
       try {
         const paths = await pickOpenTiffFiles(true);
         if (paths.length === 0) return;
-        setIsBusy(true);
+        setBusyMessage("ファイルを結合中...");
         const beforeCount = docRef.current?.pages.length ?? 0;
         const snap = await api.mergeFiles(paths, insertIndex ?? null);
         const added = snap.pages.length - beforeCount;
@@ -425,7 +442,7 @@ export default function App() {
       } catch (err) {
         pushToast("error", String(err));
       } finally {
-        setIsBusy(false);
+        setBusyMessage(null);
       }
     },
     [applySnapshot, pushToast]
@@ -629,14 +646,14 @@ export default function App() {
         return;
       }
       try {
-        setIsBusy(true);
+        setBusyMessage("ファイルを保存中...");
         const res = await api.saveDocument(null, comp);
         applySnapshot(res.snapshot, currentIndex);
         pushToast("success", `保存しました（${res.pageCount} ページ）`);
       } catch (err) {
         pushToast("error", String(err));
       } finally {
-        setIsBusy(false);
+        setBusyMessage(null);
       }
     },
     [doc, settings.defaultCompression, applySnapshot, currentIndex, pushToast]
@@ -649,14 +666,14 @@ export default function App() {
       const dest = await pickSaveTiffPath(defaultPath);
       if (!dest) return;
       try {
-        setIsBusy(true);
+        setBusyMessage("別名で保存中...");
         const res = await api.saveDocument(dest, comp);
         applySnapshot(res.snapshot, currentIndex);
         pushToast("success", `別名で保存しました（${res.pageCount} ページ）`);
       } catch (err) {
         pushToast("error", String(err));
       } finally {
-        setIsBusy(false);
+        setBusyMessage(null);
       }
     },
     [doc, settings.defaultCompression, applySnapshot, currentIndex, pushToast]
@@ -670,13 +687,13 @@ export default function App() {
       const dest = await pickSaveTiffPath(`${base}_extracted.tif`);
       if (!dest) return;
       try {
-        setIsBusy(true);
+        setBusyMessage("選択ページを抽出保存中...");
         const res = await api.exportSelectedPages(pageIds, dest, comp);
         pushToast("success", `${res.totalPagesWritten} ページを抽出保存しました`);
       } catch (err) {
         pushToast("error", String(err));
       } finally {
-        setIsBusy(false);
+        setBusyMessage(null);
       }
     },
     [doc, settings.defaultCompression, pushToast]
@@ -693,7 +710,7 @@ export default function App() {
     async (paths: string[], insertIndex?: number | null) => {
       if (paths.length === 0) return;
       try {
-        setIsBusy(true);
+        setBusyMessage("ファイルを結合中...");
         const beforeCount = docRef.current?.pages.length ?? 0;
         const snap = await api.mergeFiles(paths, insertIndex ?? null);
         const added = snap.pages.length - beforeCount;
@@ -705,7 +722,7 @@ export default function App() {
       } catch (err) {
         pushToast("error", String(err));
       } finally {
-        setIsBusy(false);
+        setBusyMessage(null);
       }
     },
     [applySnapshot, pushToast]
@@ -1034,13 +1051,13 @@ export default function App() {
       const dir = await pickOutputDirectory();
       if (!dir) return;
       try {
-        setIsBusy(true);
+        setBusyMessage("ファイルを分割保存中...");
         const res = await api.splitAtIndex(splitIndex, dir, baseName, compression);
         pushToast("success", `2ファイルに分割保存しました（計 ${res.totalPagesWritten} 頁）`);
       } catch (err) {
         pushToast("error", String(err));
       } finally {
-        setIsBusy(false);
+        setBusyMessage(null);
       }
     },
     [pushToast]
@@ -1051,13 +1068,13 @@ export default function App() {
       const dir = await pickOutputDirectory();
       if (!dir) return;
       try {
-        setIsBusy(true);
+        setBusyMessage("ファイルを分割保存中...");
         const res = await api.splitEveryN(n, dir, baseName, compression);
         pushToast("success", `${res.outputFiles.length} ファイルへ分割保存しました`);
       } catch (err) {
         pushToast("error", String(err));
       } finally {
-        setIsBusy(false);
+        setBusyMessage(null);
       }
     },
     [pushToast]
@@ -1466,6 +1483,21 @@ export default function App() {
         onCheckUpdate={handleOpenUpdateCheck}
       />
 
+      {/* ファイル読み込み・結合・保存中のローディングオーバーレイ */}
+      {isBusy && (
+        <div className="fixed top-12 left-0 right-0 z-40 h-0.5 bg-zinc-800 overflow-hidden pointer-events-none">
+          <div className="h-full w-1/3 bg-sky-400 animate-[loading-bar_1.1s_ease-in-out_infinite]" />
+        </div>
+      )}
+      {showBusyOverlay && busyMessage && (
+        <div className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px] flex items-center justify-center pointer-events-auto">
+          <div className="px-5 py-3.5 rounded-2xl bg-zinc-900/95 border border-zinc-700/80 shadow-2xl flex items-center gap-3 text-sm font-medium text-zinc-100">
+            <Loader2 className="w-4 h-4 animate-spin text-sky-400 shrink-0" />
+            <span>{busyMessage}</span>
+          </div>
+        </div>
+      )}
+
       {/* 外部ファイルドロップ時のオーバーレイ */}
       {isDraggingExternal && (
         <div className="fixed inset-0 z-50 bg-sky-950/75 backdrop-blur-xs border-4 border-dashed border-sky-400 flex items-center justify-center pointer-events-none">
@@ -1530,7 +1562,14 @@ export default function App() {
           currentIndex={currentIndex}
           selectedIds={orderedSelectedIds}
           onClose={() => setShowPrintModal(false)}
-          onStartPrint={handleStartPrint}
+          onStartDialogPrint={handleStartPrint}
+          onDirectPrintDone={(res) => {
+            const copiesText = res.copies > 1 ? ` × ${res.copies}部` : "";
+            pushToast(
+              "success",
+              `「${res.printerName}」へ ${res.pagesSent} ページ${copiesText} を送信しました`
+            );
+          }}
         />
       )}
 

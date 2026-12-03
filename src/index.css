@@ -103,6 +103,15 @@ html[data-theme="light"] .page-paper-shadow {
     0 0 0 1px rgba(15, 23, 42, 0.09);
 }
 
+@keyframes loading-bar {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(340%);
+  }
+}
+
 /* 印刷専用スタイル */
 .print-only {
   display: none;
