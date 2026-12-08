@@ -5,7 +5,9 @@ mod sample_gen;
 mod tiff_engine;
 mod window_state;
 
-use document::{AppState, DocumentSnapshot, ExportCompression, SaveResult, SplitResult};
+use document::{
+    AppState, DocumentSnapshot, ExportCompression, SaveResult, SiblingFilesResult, SplitResult,
+};
 use printer::{DirectPrintRequest, DirectPrintResult, PrinterInfo};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -234,13 +236,23 @@ fn set_window_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), S
         .map_err(|e| format!("ウィンドウテーマの適用に失敗しました: {e}"))
 }
 
+/// フォルダタブを開いた時だけ非同期で同一フォルダ内TIFF一覧を取得（大量ファイルでも本体動作を阻害しない）
+#[tauri::command]
+async fn list_sibling_files(file_path: String) -> Result<SiblingFilesResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(document::list_sibling_tiffs_fast(Path::new(&file_path), 500))
+    })
+    .await
+    .map_err(|e| format!("フォルダ一覧取得エラー: {e}"))?
+}
+
 /// 起動引数や関連付けオープンで保留中のファイルパスを取り出す（フロントエンド初期化時に呼ぶ）
 #[tauri::command]
 fn take_pending_open_files(state: State<'_, Arc<AppState>>) -> Vec<String> {
     state.take_pending_open_paths()
 }
 
-/// 引数配列から実在する TIFF ファイル (.tif / .tiff) の絶対パスを抽出
+/// 引数配列から実在する TIFF ファイル (.tif / .tiff) の絶対パスを抽出（UNCネットワークパス対応）
 fn extract_tiff_paths_from_args<I, S>(args: I, cwd: Option<&Path>) -> Vec<String>
 where
     I: IntoIterator<Item = S>,
@@ -248,12 +260,13 @@ where
 {
     let mut out = Vec::new();
     for raw in args {
-        let s = raw.as_ref().trim();
+        let s = raw.as_ref().trim().trim_matches('"').trim();
         if s.is_empty() || s.starts_with('-') {
             continue;
         }
         let candidate = PathBuf::from(s);
-        let resolved = if candidate.is_absolute() {
+        let is_unc = s.starts_with(r"\\");
+        let resolved = if candidate.is_absolute() || is_unc {
             candidate
         } else if let Some(base) = cwd {
             base.join(candidate)
@@ -262,15 +275,15 @@ where
                 .map(|d| d.join(&candidate))
                 .unwrap_or(candidate)
         };
-        if !resolved.is_file() {
-            continue;
-        }
         let is_tiff = resolved
             .extension()
             .and_then(|e| e.to_str())
             .map(|ext| ext.eq_ignore_ascii_case("tif") || ext.eq_ignore_ascii_case("tiff"))
             .unwrap_or(false);
         if !is_tiff {
+            continue;
+        }
+        if !resolved.is_file() {
             continue;
         }
         let path_str = resolved.to_string_lossy().into_owned();
@@ -432,6 +445,7 @@ pub fn run() {
             print_webview,
             list_printers,
             print_direct,
+            list_sibling_files,
             set_window_theme,
             take_pending_open_files,
         ])

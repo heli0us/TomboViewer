@@ -8,6 +8,7 @@ import type {
   ExportCompression,
   PrinterInfo,
   SaveResult,
+  SiblingFilesResult,
   SplitResult,
 } from "./types";
 
@@ -153,6 +154,8 @@ export const api = {
   listPrinters: () => invoke<PrinterInfo[]>("list_printers"),
   printDirect: (request: DirectPrintRequest) =>
     invoke<DirectPrintResult>("print_direct", { request }),
+  listSiblingFiles: (filePath: string) =>
+    invoke<SiblingFilesResult>("list_sibling_files", { filePath }),
   setWindowTheme: (theme: "system" | "light" | "dark") =>
     invoke<void>("set_window_theme", { theme }),
   takePendingOpenFiles: () => invoke<string[]>("take_pending_open_files"),

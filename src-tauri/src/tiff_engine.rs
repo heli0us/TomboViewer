@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,21 +33,51 @@ pub struct RawPageMeta {
     pub orientation: u16,
 }
 
-/// 登録済みソースTIFFファイル（デコーダープールでO(1)シーク＋OJPEGネイティブ対応）
+/// オンメモリ一括読み込みを行うファイルサイズ上限（64MB以下は1回のシーケンシャル読込で完結）
+/// ネットワークドライブ(SMB)上でもランダムシーク往復ゼロ＋Windowsファイルロックゼロを実現
+const IN_MEMORY_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// オンメモリまたはディスクファイルから読む統合リーダー
+enum SourceReader {
+    Memory(Cursor<Arc<[u8]>>),
+    File(BufReader<File>),
+}
+
+impl Read for SourceReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Memory(c) => c.read(buf),
+            Self::File(f) => f.read(buf),
+        }
+    }
+}
+
+impl Seek for SourceReader {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        match self {
+            Self::Memory(c) => c.seek(pos),
+            Self::File(f) => f.seek(pos),
+        }
+    }
+}
+
+/// 登録済みソースTIFFファイル（64MB以下オンメモリ一括読込＋デコーダープール＋OJPEG対応）
 pub struct SourceFile {
     pub id: u64,
     pub path: PathBuf,
     pub file_name: String,
     pub file_size: u64,
     pub pages_meta: Vec<RawPageMeta>,
+    /// 64MB以下のファイルはオンメモリ保持し、ネットワークI/O往復とファイルロックをゼロにする
+    memory_data: Option<Arc<[u8]>>,
     /// ページごとの OJPEG (Compression=6) 情報（通常圧縮ページは None）
     ojpeg_pages: Vec<Option<OjpegPageData>>,
     /// IFDオフセットを内部保持したデコーダーを再利用するプール
-    decoder_pool: Mutex<Vec<Decoder<BufReader<File>>>>,
+    decoder_pool: Mutex<Vec<Decoder<SourceReader>>>,
 }
 
 impl SourceFile {
-    /// TIFFファイルを開き、全ページのIFDメタデータのみを高速スキャンする
+    /// TIFFファイルを開き、64MB以下なら一括読込して全IFDメタデータを高速スキャンする
     pub fn open(id: u64, path: PathBuf) -> Result<Self, String> {
         let metadata = std::fs::metadata(&path)
             .map_err(|e| format!("ファイル情報の取得に失敗しました ({}): {e}", path.display()))?;
@@ -57,8 +87,33 @@ impl SourceFile {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "unknown.tiff".to_string());
 
+        // 64MB以下は1回のシーケンシャル読み込みでメモリ展開（ネットワークドライブで圧倒的に速く安定）
+        let memory_data: Option<Arc<[u8]>> = if file_size <= IN_MEMORY_LIMIT_BYTES {
+            let bytes = std::fs::read(&path)
+                .map_err(|e| format!("ファイルの読み込みに失敗しました ({}): {e}", path.display()))?;
+            Some(Arc::from(bytes))
+        } else {
+            None
+        };
+
+        let make_reader = || -> Result<SourceReader, String> {
+            if let Some(ref mem) = memory_data {
+                Ok(SourceReader::Memory(Cursor::new(Arc::clone(mem))))
+            } else {
+                let file = File::open(&path)
+                    .map_err(|e| format!("ファイルを開けませんでした ({}): {e}", path.display()))?;
+                Ok(SourceReader::File(BufReader::with_capacity(256 * 1024, file)))
+            }
+        };
+
         // まずは自前IFDスキャナーで全ページを高速スキャン（OJPEG混在でも失敗しない）
-        if let Ok(scanned) = ojpeg::scan_all_ifds(&path) {
+        let scanned_res = if let Some(ref mem) = memory_data {
+            ojpeg::scan_all_ifds_bytes(mem)
+        } else {
+            ojpeg::scan_all_ifds(&path)
+        };
+
+        if let Ok(scanned) = scanned_res {
             let has_ojpeg = scanned.iter().any(|p| p.ojpeg.is_some());
             let pages_meta: Vec<RawPageMeta> = scanned.iter().map(|p| p.meta.clone()).collect();
             let ojpeg_pages: Vec<Option<OjpegPageData>> =
@@ -67,8 +122,7 @@ impl SourceFile {
             // OJPEGを含まない通常TIFFなら、プール用デコーダーも事前オープンしておく
             let mut pool = Vec::new();
             if !has_ojpeg {
-                if let Ok(file) = File::open(&path) {
-                    let reader = BufReader::with_capacity(256 * 1024, file);
+                if let Ok(reader) = make_reader() {
                     let mut limits = Limits::default();
                     limits.decoding_buffer_size = 512 * 1024 * 1024;
                     limits.intermediate_buffer_size = 512 * 1024 * 1024;
@@ -85,15 +139,14 @@ impl SourceFile {
                 file_name,
                 file_size,
                 pages_meta,
+                memory_data,
                 ojpeg_pages,
                 decoder_pool: Mutex::new(pool),
             });
         }
 
         // フォールバック: tiffクレートの標準スキャン
-        let file = File::open(&path)
-            .map_err(|e| format!("ファイルを開けませんでした ({}): {e}", path.display()))?;
-        let reader = BufReader::with_capacity(256 * 1024, file);
+        let reader = make_reader()?;
 
         let mut limits = Limits::default();
         limits.decoding_buffer_size = 512 * 1024 * 1024;
@@ -135,6 +188,7 @@ impl SourceFile {
             file_name,
             file_size,
             pages_meta,
+            memory_data,
             ojpeg_pages,
             decoder_pool: Mutex::new(vec![decoder]),
         })
@@ -143,17 +197,25 @@ impl SourceFile {
     /// 指定ページが OJPEG の場合、生の標準JPEGストリームをゼロ再エンコードで直接取得
     pub fn try_extract_ojpeg_stream(&self, page_index: usize) -> Option<Result<Vec<u8>, String>> {
         let info = self.ojpeg_pages.get(page_index)?.as_ref()?;
-        Some(ojpeg::extract_ojpeg_stream(&self.path, info))
+        if let Some(ref mem) = self.memory_data {
+            Some(ojpeg::extract_ojpeg_stream_bytes(mem, info))
+        } else {
+            Some(ojpeg::extract_ojpeg_stream(&self.path, info))
+        }
     }
 
     /// プールからデコーダーを借り出す（空なら新規オープン）
-    fn checkout_decoder(&self) -> Result<Decoder<BufReader<File>>, String> {
+    fn checkout_decoder(&self) -> Result<Decoder<SourceReader>, String> {
         if let Some(dec) = self.decoder_pool.lock().pop() {
             return Ok(dec);
         }
-        let file = File::open(&self.path)
-            .map_err(|e| format!("ファイルを開けませんでした ({}): {e}", self.path.display()))?;
-        let reader = BufReader::with_capacity(256 * 1024, file);
+        let reader = if let Some(ref mem) = self.memory_data {
+            SourceReader::Memory(Cursor::new(Arc::clone(mem)))
+        } else {
+            let file = File::open(&self.path)
+                .map_err(|e| format!("ファイルを開けませんでした ({}): {e}", self.path.display()))?;
+            SourceReader::File(BufReader::with_capacity(256 * 1024, file))
+        };
         let mut limits = Limits::default();
         limits.decoding_buffer_size = 512 * 1024 * 1024;
         limits.intermediate_buffer_size = 512 * 1024 * 1024;
@@ -164,7 +226,7 @@ impl SourceFile {
     }
 
     /// 使い終わったデコーダーをプールへ返却（最大6本まで保持）
-    fn checkin_decoder(&self, dec: Decoder<BufReader<File>>) {
+    fn checkin_decoder(&self, dec: Decoder<SourceReader>) {
         let mut pool = self.decoder_pool.lock();
         if pool.len() < 6 {
             pool.push(dec);
@@ -174,8 +236,9 @@ impl SourceFile {
     /// 指定ページを DynamicImage として高速デコード
     pub fn decode_page(&self, page_index: usize) -> Result<DynamicImage, String> {
         // Old-Style JPEG (Compression = 6) ページは専用デコーダーで高速展開
-        if let Some(Some(ojpeg_info)) = self.ojpeg_pages.get(page_index) {
-            return ojpeg::decode_ojpeg_page(&self.path, ojpeg_info);
+        if let Some(res) = self.try_extract_ojpeg_stream(page_index) {
+            let jpeg_bytes = res?;
+            return ojpeg::decode_jpeg_bytes(&jpeg_bytes);
         }
 
         let mut dec = self.checkout_decoder()?;

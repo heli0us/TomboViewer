@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from "react";
-import { FileImage, Files, GripVertical, RotateCw, Trash2 } from "lucide-react";
-import { getThumbImageUrl } from "../api";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { FileImage, Files, GripVertical, Loader2, RefreshCw, RotateCw, Trash2 } from "lucide-react";
+import { api, getThumbImageUrl } from "../api";
 import { formatBytes, type PageItem, type SiblingFile } from "../types";
 
 interface ThumbnailSidebarProps {
@@ -9,7 +9,6 @@ interface ThumbnailSidebarProps {
   selectedIds: Set<string>;
   primaryFileName: string | null;
   currentFilePath: string | null;
-  siblingFiles: SiblingFile[];
   onSelectPage: (index: number, e?: React.MouseEvent) => void;
   onMovePages: (pageIds: string[], targetIndex: number) => void;
   onRotatePage: (pageId: string, delta: number) => void;
@@ -34,7 +33,6 @@ export const ThumbnailSidebar: React.FC<ThumbnailSidebarProps> = ({
   selectedIds,
   primaryFileName,
   currentFilePath,
-  siblingFiles,
   onSelectPage,
   onMovePages,
   onRotatePage,
@@ -45,6 +43,38 @@ export const ThumbnailSidebar: React.FC<ThumbnailSidebarProps> = ({
 }) => {
   const [tab, setTab] = useState<"pages" | "folder">("pages");
   const [dragState, setDragState] = useState<PointerDragState | null>(null);
+  const [siblingFiles, setSiblingFiles] = useState<SiblingFile[]>([]);
+  const [siblingTruncated, setSiblingTruncated] = useState(false);
+  const [loadingSiblings, setLoadingSiblings] = useState(false);
+  const loadedDirForPathRef = useRef<string | null>(null);
+
+  const loadSiblings = useCallback(async (filePath: string) => {
+    setLoadingSiblings(true);
+    try {
+      const res = await api.listSiblingFiles(filePath);
+      setSiblingFiles(res.files);
+      setSiblingTruncated(res.truncated);
+      loadedDirForPathRef.current = filePath;
+    } catch {
+      setSiblingFiles([]);
+      setSiblingTruncated(false);
+    } finally {
+      setLoadingSiblings(false);
+    }
+  }, []);
+
+  // 「フォルダ」タブが開かれた時だけ非同期で遅延読み込み（大量ファイルフォルダでも開く/編集を一切重くしない）
+  useEffect(() => {
+    if (tab !== "folder") return;
+    if (!currentFilePath) {
+      setSiblingFiles([]);
+      setSiblingTruncated(false);
+      return;
+    }
+    if (loadedDirForPathRef.current !== currentFilePath) {
+      loadSiblings(currentFilePath);
+    }
+  }, [tab, currentFilePath, loadSiblings]);
 
   const listRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -204,7 +234,7 @@ export const ThumbnailSidebar: React.FC<ThumbnailSidebarProps> = ({
           }`}
         >
           <FileImage className="w-3.5 h-3.5" />
-          フォルダ ({siblingFiles.length})
+          フォルダ
         </button>
       </div>
 
@@ -334,36 +364,63 @@ export const ThumbnailSidebar: React.FC<ThumbnailSidebarProps> = ({
           })}
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          {siblingFiles.length === 0 ? (
-            <div className="text-xs text-zinc-500 text-center py-8 px-2">
-              同一フォルダに他のTIFFファイルはありません
+        <div className="flex-1 flex flex-col overflow-hidden">
+          {currentFilePath && (
+            <div className="px-2.5 py-1.5 border-b border-zinc-800/80 flex items-center justify-between text-[11px] text-zinc-500">
+              <span>
+                {loadingSiblings
+                  ? "読み込み中..."
+                  : `${siblingFiles.length} 件${siblingTruncated ? "（先頭500件）" : ""}`}
+              </span>
+              <button
+                type="button"
+                disabled={loadingSiblings}
+                onClick={() => loadSiblings(currentFilePath)}
+                title="フォルダ一覧を更新"
+                className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 cursor-pointer disabled:opacity-40"
+              >
+                <RefreshCw className={`w-3 h-3 ${loadingSiblings ? "animate-spin" : ""}`} />
+              </button>
             </div>
-          ) : (
-            siblingFiles.map((file) => {
-              const isActive = file.path === currentFilePath;
-              return (
-                <button
-                  key={file.path}
-                  type="button"
-                  onClick={() => onOpenSiblingFile(file.path)}
-                  onContextMenu={(e) => onSiblingContextMenu(e, file)}
-                  className={`w-full text-left px-2.5 py-2 rounded-md transition-colors cursor-pointer ${
-                    isActive
-                      ? "bg-sky-500/20 text-sky-200 ring-1 ring-sky-500/40"
-                      : "text-zinc-300 hover:bg-zinc-800/80"
-                  }`}
-                >
-                  <div className="text-xs font-medium truncate" title={file.name}>
-                    {file.name}
-                  </div>
-                  <div className="text-[10px] text-zinc-500 font-mono mt-0.5">
-                    {formatBytes(file.size)}
-                  </div>
-                </button>
-              );
-            })
           )}
+          <div className="flex-1 overflow-y-auto p-2 space-y-1">
+            {loadingSiblings ? (
+              <div className="flex items-center justify-center gap-2 text-xs text-zinc-400 py-8">
+                <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+                <span>フォルダを読み込み中...</span>
+              </div>
+            ) : siblingFiles.length === 0 ? (
+              <div className="text-xs text-zinc-500 text-center py-8 px-2">
+                同一フォルダに他のTIFFファイルはありません
+              </div>
+            ) : (
+              siblingFiles.map((file) => {
+                const isActive = file.path === currentFilePath;
+                return (
+                  <button
+                    key={file.path}
+                    type="button"
+                    onClick={() => onOpenSiblingFile(file.path)}
+                    onContextMenu={(e) => onSiblingContextMenu(e, file)}
+                    className={`w-full text-left px-2.5 py-2 rounded-md transition-colors cursor-pointer ${
+                      isActive
+                        ? "bg-sky-500/20 text-sky-200 ring-1 ring-sky-500/40"
+                        : "text-zinc-300 hover:bg-zinc-800/80"
+                    }`}
+                  >
+                    <div className="text-xs font-medium truncate" title={file.name}>
+                      {file.name}
+                    </div>
+                    {file.size != null && (
+                      <div className="text-[10px] text-zinc-500 font-mono mt-0.5">
+                        {formatBytes(file.size)}
+                      </div>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
         </div>
       )}
 

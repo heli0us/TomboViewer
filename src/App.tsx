@@ -105,7 +105,7 @@ export default function App() {
   const [activePrintJob, setActivePrintJob] = useState<PreparedPrintJob | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
-  const [appVersion, setAppVersion] = useState("1.3.0");
+  const [appVersion, setAppVersion] = useState("1.3.1");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
@@ -304,7 +304,7 @@ export default function App() {
       } catch (err) {
         if (!cancelled) pushToast("error", String(err));
       } finally {
-        if (!cancelled) setBusyMessage(null);
+        setBusyMessage(null);
       }
     };
 
@@ -1381,7 +1381,6 @@ export default function App() {
                 selectedIds={selectedIds}
                 primaryFileName={doc?.fileName ?? null}
                 currentFilePath={doc?.filePath ?? null}
-                siblingFiles={doc?.siblingFiles ?? []}
                 onSelectPage={handleSelectPage}
                 onMovePages={handleMovePages}
                 onRotatePage={(id, delta) => handleRotate([id], delta)}

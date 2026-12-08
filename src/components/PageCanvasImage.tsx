@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { AlertCircle, Loader2, RefreshCw } from "lucide-react";
 import { getPageImageUrl, getThumbImageUrl } from "../api";
 import { getDisplayDimensions, type PageItem } from "../types";
 
@@ -18,7 +18,7 @@ interface PageCanvasImageProps {
 /**
  * 回転 (0/90/180/270) を 0ms で正確に描画する画像コンポーネント。
  * フル表示時はサムネイルを即座に背景プレースホルダー表示しつつフル解像度を重ね、
- * 読み込み中のみ上品なローディング表示を出す。
+ * 読み込み中のみ上品なローディング表示を出し、エラー時は再試行UIへ切り替えて無限ロードを防ぐ。
  */
 export const PageCanvasImage: React.FC<PageCanvasImageProps> = React.memo(
   ({
@@ -29,15 +29,27 @@ export const PageCanvasImage: React.FC<PageCanvasImageProps> = React.memo(
     thumbSize = 360,
     className = "",
   }) => {
-    const fullUrl = getPageImageUrl(page.sourceId, page.sourcePageIndex);
+    const [retryCount, setRetryCount] = useState(0);
+    const baseFullUrl = getPageImageUrl(page.sourceId, page.sourcePageIndex);
+    const fullUrl =
+      retryCount > 0
+        ? `${baseFullUrl}${baseFullUrl.includes("?") ? "&" : "?"}r=${retryCount}`
+        : baseFullUrl;
     const thumbUrl = getThumbImageUrl(page.sourceId, page.sourcePageIndex, thumbSize);
+
     const [fullLoadedUrl, setFullLoadedUrl] = useState<string | null>(null);
+    const [fullErrorUrl, setFullErrorUrl] = useState<string | null>(null);
     const [thumbLoadedUrl, setThumbLoadedUrl] = useState<string | null>(null);
     const [showSpinner, setShowSpinner] = useState(false);
 
     useEffect(() => {
+      setRetryCount(0);
+    }, [page.sourceId, page.sourcePageIndex]);
+
+    useEffect(() => {
       if (thumbOnly) return;
       setFullLoadedUrl((prev) => (prev === fullUrl ? prev : null));
+      setFullErrorUrl((prev) => (prev === fullUrl ? prev : null));
     }, [fullUrl, thumbOnly]);
 
     useEffect(() => {
@@ -45,17 +57,18 @@ export const PageCanvasImage: React.FC<PageCanvasImageProps> = React.memo(
     }, [thumbUrl]);
 
     const isFullReady = !thumbOnly && fullLoadedUrl === fullUrl;
+    const isFullError = !thumbOnly && fullErrorUrl === fullUrl;
     const isThumbReady = thumbLoadedUrl === thumbUrl;
 
     // 80ms以内にキャッシュから即表示できた場合はスピナーを出さずチラつきを防止
     useEffect(() => {
-      if (thumbOnly || isFullReady) {
+      if (thumbOnly || isFullReady || isFullError) {
         setShowSpinner(false);
         return;
       }
       const timer = window.setTimeout(() => setShowSpinner(true), 80);
       return () => window.clearTimeout(timer);
-    }, [thumbOnly, isFullReady, fullUrl]);
+    }, [thumbOnly, isFullReady, isFullError, fullUrl]);
 
     const swapped = page.rotation % 180 === 90;
     const innerWidth = swapped ? displayHeight : displayWidth;
@@ -100,6 +113,7 @@ export const PageCanvasImage: React.FC<PageCanvasImageProps> = React.memo(
               draggable={false}
               decoding="async"
               onLoad={() => setFullLoadedUrl(fullUrl)}
+              onError={() => setFullErrorUrl(fullUrl)}
               className="absolute inset-0 w-full h-full object-contain block pointer-events-none"
               style={{
                 opacity: isFullReady ? 1 : 0,
@@ -108,8 +122,31 @@ export const PageCanvasImage: React.FC<PageCanvasImageProps> = React.memo(
           )}
         </div>
 
+        {/* 読み込みエラー表示（無限スピナーを防止し再試行を可能に） */}
+        {isFullError && (
+          <div className="absolute inset-0 bg-zinc-900/65 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="px-4 py-3 rounded-xl bg-zinc-900/95 border border-rose-500/40 text-zinc-100 shadow-xl flex flex-col items-center gap-2 text-xs">
+              <div className="flex items-center gap-1.5 text-rose-300 font-medium">
+                <AlertCircle className="w-4 h-4" />
+                <span>画像の読み込みに失敗しました</span>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRetryCount((c) => c + 1);
+                }}
+                className="h-7 px-3 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-100 flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                再試行
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* 初回読み込み中インジケータ（サムネイル未着時は中央、到着後は右下に控えめ表示） */}
-        {showSpinner && !isFullReady && (
+        {showSpinner && !isFullReady && !isFullError && (
           isThumbReady ? (
             <div className="absolute bottom-2.5 right-2.5 px-2 py-1 rounded-full bg-zinc-900/75 text-zinc-100 backdrop-blur-sm flex items-center gap-1.5 text-[11px] pointer-events-none shadow-md">
               <Loader2 className="w-3 h-3 animate-spin text-sky-400" />

@@ -81,7 +81,16 @@ pub struct DocumentSnapshot {
 pub struct SiblingFile {
     pub path: String,
     pub name: String,
-    pub size: u64,
+    pub size: Option<u64>,
+}
+
+/// 遅延読み込み用フォルダ内TIFF一覧レスポンス
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiblingFilesResult {
+    pub files: Vec<SiblingFile>,
+    pub truncated: bool,
+    pub total_found: usize,
 }
 
 /// 書き出し時の圧縮設定
@@ -195,12 +204,9 @@ impl InnerDoc {
             .as_ref()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned());
-        let sibling_files = self
-            .primary_path
-            .as_ref()
-            .map(|p| list_sibling_tiffs(p))
-            .unwrap_or_default();
 
+        // フォルダ内ファイル一覧はネットワークドライブ等で巨大フォルダを同期走査しないよう
+        // ここでは空で返し、「フォルダ」タブを開いた時だけ非同期コマンドで遅延取得する
         DocumentSnapshot {
             file_path,
             file_name,
@@ -210,7 +216,7 @@ impl InnerDoc {
             can_undo: !self.undo_stack.is_empty(),
             can_redo: !self.redo_stack.is_empty(),
             open_elapsed_ms: elapsed_ms,
-            sibling_files,
+            sibling_files: Vec::new(),
         }
     }
 }
@@ -298,11 +304,11 @@ impl AppState {
             let active = doc.active_source_ids();
             self.engine.retain_sources(&active);
 
-            // 先頭6ページを即座にバックグラウンド並列先読み開始
+            // 先頭2ページのみ軽量に先読み開始（ネットワーク帯域を圧迫せず1頁目表示を最優先）
             let prefetch_targets: Vec<(u64, usize)> = doc
                 .pages
                 .iter()
-                .take(6)
+                .take(2)
                 .map(|p| (p.source_id, p.source_page_index))
                 .collect();
             self.engine.prefetch_pages(prefetch_targets);
@@ -890,39 +896,61 @@ fn write_single_page<W: std::io::Write + std::io::Seek>(
     Ok(())
 }
 
-/// 同一フォルダ内のTIFFファイル一覧を取得（ファイル名昇順）
-pub fn list_sibling_tiffs(current_path: &Path) -> Vec<SiblingFile> {
+/// 同一フォルダ内のTIFFファイル一覧を非同期遅延ロード用に高速取得
+/// ネットワークドライブ上の大量ファイルでも詰まらないよう、ファイルごとの metadata() 往復を避け上限を設ける
+pub fn list_sibling_tiffs_fast(current_path: &Path, limit: usize) -> SiblingFilesResult {
     let Some(parent) = current_path.parent() else {
-        return Vec::new();
+        return SiblingFilesResult {
+            files: Vec::new(),
+            truncated: false,
+            total_found: 0,
+        };
     };
     let Ok(entries) = fs::read_dir(parent) else {
-        return Vec::new();
+        return SiblingFilesResult {
+            files: Vec::new(),
+            truncated: false,
+            total_found: 0,
+        };
     };
-    let mut files: Vec<SiblingFile> = entries
-        .filter_map(|e| e.ok())
-        .filter_map(|entry| {
-            let path = entry.path();
-            if !path.is_file() {
-                return None;
+
+    let mut files: Vec<SiblingFile> = Vec::new();
+    let mut total_found = 0usize;
+    let mut truncated = false;
+
+    for entry in entries.flatten() {
+        let name_os = entry.file_name();
+        let name = name_os.to_string_lossy();
+        if name.starts_with('.') {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        if !(lower.ends_with(".tif") || lower.ends_with(".tiff")) {
+            continue;
+        }
+        total_found += 1;
+        if files.len() >= limit {
+            truncated = true;
+            // 件数が非常に多い場合は全件カウントし切らず早期打ち切りして高速復帰
+            if total_found >= limit + 500 {
+                break;
             }
-            let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
-            if ext != "tif" && ext != "tiff" {
-                return None;
-            }
-            let name = path.file_name()?.to_string_lossy().into_owned();
-            if name.starts_with('.') {
-                return None;
-            }
-            let size = entry.metadata().ok().map(|m| m.len()).unwrap_or(0);
-            Some(SiblingFile {
-                path: path.to_string_lossy().into_owned(),
-                name,
-                size,
-            })
-        })
-        .collect();
+            continue;
+        }
+        let path = entry.path();
+        files.push(SiblingFile {
+            path: path.to_string_lossy().into_owned(),
+            name: name.into_owned(),
+            size: None,
+        });
+    }
+
     files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    files
+    SiblingFilesResult {
+        files,
+        truncated,
+        total_found,
+    }
 }
 
 fn sanitize_stem(name: &str) -> String {

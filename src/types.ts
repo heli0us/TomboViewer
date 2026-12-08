@@ -17,7 +17,13 @@ export interface PageItem {
 export interface SiblingFile {
   path: string;
   name: string;
-  size: number;
+  size: number | null;
+}
+
+export interface SiblingFilesResult {
+  files: SiblingFile[];
+  truncated: boolean;
+  totalFound: number;
 }
 
 export interface DocumentSnapshot {

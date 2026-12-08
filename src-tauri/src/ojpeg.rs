@@ -1,7 +1,7 @@
 use crate::tiff_engine::RawPageMeta;
 use image::{DynamicImage, ImageFormat};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Old-Style JPEG (Compression = 6) ページのデコード用メタデータ
@@ -59,11 +59,13 @@ fn read_u64(buf: &[u8], endian: Endian) -> u64 {
     }
 }
 
-fn read_exact_at(file: &mut File, offset: u64, len: usize) -> Result<Vec<u8>, String> {
-    file.seek(SeekFrom::Start(offset))
+fn read_exact_at<R: Read + Seek>(reader: &mut R, offset: u64, len: usize) -> Result<Vec<u8>, String> {
+    reader
+        .seek(SeekFrom::Start(offset))
         .map_err(|e| format!("シーク失敗 (@{offset}): {e}"))?;
     let mut buf = vec![0u8; len];
-    file.read_exact(&mut buf)
+    reader
+        .read_exact(&mut buf)
         .map_err(|e| format!("読み込み失敗 (@{offset}, {len} bytes): {e}"))?;
     Ok(buf)
 }
@@ -93,13 +95,13 @@ impl IfdEntry {
         if self.is_big { 8 } else { 4 }
     }
 
-    fn read_u64_vec(&self, file: &mut File, endian: Endian) -> Result<Vec<u64>, String> {
+    fn read_u64_vec<R: Read + Seek>(&self, reader: &mut R, endian: Endian) -> Result<Vec<u64>, String> {
         let elem_size = Self::type_size(self.field_type);
         let total_bytes = (self.count as usize).saturating_mul(elem_size);
         let bytes = if total_bytes <= self.inline_capacity() {
             self.raw_value_bytes[..total_bytes].to_vec()
         } else {
-            read_exact_at(file, self.value_offset, total_bytes)?
+            read_exact_at(reader, self.value_offset, total_bytes)?
         };
 
         let mut out = Vec::with_capacity(self.count as usize);
@@ -116,18 +118,18 @@ impl IfdEntry {
         Ok(out)
     }
 
-    fn read_first_u64(&self, file: &mut File, endian: Endian) -> Option<u64> {
-        self.read_u64_vec(file, endian).ok()?.into_iter().next()
+    fn read_first_u64<R: Read + Seek>(&self, reader: &mut R, endian: Endian) -> Option<u64> {
+        self.read_u64_vec(reader, endian).ok()?.into_iter().next()
     }
 
-    fn read_rational_f64(&self, file: &mut File, endian: Endian) -> Option<f64> {
+    fn read_rational_f64<R: Read + Seek>(&self, reader: &mut R, endian: Endian) -> Option<f64> {
         if self.field_type != 5 || self.count == 0 {
             return None;
         }
         let bytes = if self.is_big {
             self.raw_value_bytes.to_vec()
         } else {
-            read_exact_at(file, self.value_offset, 8).ok()?
+            read_exact_at(reader, self.value_offset, 8).ok()?
         };
         let num = read_u32(&bytes[0..4], endian) as f64;
         let den = read_u32(&bytes[4..8], endian) as f64;
@@ -138,19 +140,34 @@ impl IfdEntry {
     }
 }
 
-/// 標準TIFF(42)およびBigTIFF(43)の全IFDを高速スキャン（OJPEG含む未対応圧縮でも失敗しない）
+/// メモリバッファから全IFDを高速スキャン（SMB/ネットワークドライブ上でも往復通信ゼロ）
+pub fn scan_all_ifds_bytes(data: &[u8]) -> Result<Vec<ScannedPage>, String> {
+    let mut cursor = Cursor::new(data);
+    scan_all_ifds_reader(&mut cursor, data.len() as u64)
+}
+
+/// ファイルから 256KB BufReader 経由で全IFDを高速スキャン（巨大ファイル用）
 pub fn scan_all_ifds(path: &Path) -> Result<Vec<ScannedPage>, String> {
-    let mut file = File::open(path)
+    let file = File::open(path)
         .map_err(|e| format!("ファイルを開けませんでした ({}): {e}", path.display()))?;
     let file_len = file
         .metadata()
         .map_err(|e| format!("メタデータ取得失敗: {e}"))?
         .len();
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
+    scan_all_ifds_reader(&mut reader, file_len)
+}
+
+/// 標準TIFF(42)およびBigTIFF(43)の全IFDを高速スキャン（OJPEG含む未対応圧縮でも失敗しない）
+fn scan_all_ifds_reader<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+) -> Result<Vec<ScannedPage>, String> {
     if file_len < 8 {
         return Err("TIFFヘッダーが短すぎます".to_string());
     }
 
-    let hdr = read_exact_at(&mut file, 0, 8)?;
+    let hdr = read_exact_at(reader, 0, 8)?;
     let endian = match &hdr[0..2] {
         b"II" => Endian::Little,
         b"MM" => Endian::Big,
@@ -164,7 +181,7 @@ pub fn scan_all_ifds(path: &Path) -> Result<Vec<ScannedPage>, String> {
     };
 
     let mut ifd_offset = if is_big {
-        let big_hdr = read_exact_at(&mut file, 0, 16)?;
+        let big_hdr = read_exact_at(reader, 0, 16)?;
         read_u64(&big_hdr[8..16], endian)
     } else {
         read_u32(&hdr[4..8], endian) as u64
@@ -178,8 +195,8 @@ pub fn scan_all_ifds(path: &Path) -> Result<Vec<ScannedPage>, String> {
             break;
         }
 
-        let (entries, next_offset) = read_ifd(&mut file, ifd_offset, endian, is_big)?;
-        let scanned = parse_entries_to_scanned_page(&mut file, &entries, endian)?;
+        let (entries, next_offset) = read_ifd(reader, ifd_offset, endian, is_big)?;
+        let scanned = parse_entries_to_scanned_page(reader, &entries, endian)?;
         pages.push(scanned);
         ifd_offset = next_offset;
     }
@@ -190,16 +207,16 @@ pub fn scan_all_ifds(path: &Path) -> Result<Vec<ScannedPage>, String> {
     Ok(pages)
 }
 
-fn read_ifd(
-    file: &mut File,
+fn read_ifd<R: Read + Seek>(
+    reader: &mut R,
     offset: u64,
     endian: Endian,
     is_big: bool,
 ) -> Result<(Vec<IfdEntry>, u64), String> {
     if !is_big {
-        let cnt_bytes = read_exact_at(file, offset, 2)?;
+        let cnt_bytes = read_exact_at(reader, offset, 2)?;
         let count = read_u16(&cnt_bytes, endian) as usize;
-        let body = read_exact_at(file, offset + 2, count * 12 + 4)?;
+        let body = read_exact_at(reader, offset + 2, count * 12 + 4)?;
         let mut entries = Vec::with_capacity(count);
         for i in 0..count {
             let chunk = &body[i * 12..(i + 1) * 12];
@@ -217,9 +234,9 @@ fn read_ifd(
         let next_ifd = read_u32(&body[count * 12..count * 12 + 4], endian) as u64;
         Ok((entries, next_ifd))
     } else {
-        let cnt_bytes = read_exact_at(file, offset, 8)?;
+        let cnt_bytes = read_exact_at(reader, offset, 8)?;
         let count = read_u64(&cnt_bytes, endian) as usize;
-        let body = read_exact_at(file, offset + 8, count * 20 + 8)?;
+        let body = read_exact_at(reader, offset + 8, count * 20 + 8)?;
         let mut entries = Vec::with_capacity(count);
         for i in 0..count {
             let chunk = &body[i * 20..(i + 1) * 20];
@@ -239,43 +256,43 @@ fn read_ifd(
     }
 }
 
-fn parse_entries_to_scanned_page(
-    file: &mut File,
+fn parse_entries_to_scanned_page<R: Read + Seek>(
+    reader: &mut R,
     entries: &[IfdEntry],
     endian: Endian,
 ) -> Result<ScannedPage, String> {
     let find = |tag: u16| entries.iter().find(|e| e.tag == tag);
 
     let width = find(256)
-        .and_then(|e| e.read_first_u64(file, endian))
+        .and_then(|e| e.read_first_u64(reader, endian))
         .ok_or_else(|| "ImageWidth タグが見つかりません".to_string())? as u32;
     let height = find(257)
-        .and_then(|e| e.read_first_u64(file, endian))
+        .and_then(|e| e.read_first_u64(reader, endian))
         .ok_or_else(|| "ImageLength タグが見つかりません".to_string())? as u32;
 
     let bps_vec = find(258)
-        .and_then(|e| e.read_u64_vec(file, endian).ok())
+        .and_then(|e| e.read_u64_vec(reader, endian).ok())
         .unwrap_or_else(|| vec![1]);
     let bits_per_sample = bps_vec.first().copied().unwrap_or(8) as u16;
 
     let samples_per_pixel = find(277)
-        .and_then(|e| e.read_first_u64(file, endian))
+        .and_then(|e| e.read_first_u64(reader, endian))
         .unwrap_or(bps_vec.len().max(1) as u64) as u16;
 
     let compression_code = find(259)
-        .and_then(|e| e.read_first_u64(file, endian))
+        .and_then(|e| e.read_first_u64(reader, endian))
         .unwrap_or(1) as u16;
 
     let photometric = find(262)
-        .and_then(|e| e.read_first_u64(file, endian))
+        .and_then(|e| e.read_first_u64(reader, endian))
         .unwrap_or(1) as u16;
 
     let orientation = find(274)
-        .and_then(|e| e.read_first_u64(file, endian))
+        .and_then(|e| e.read_first_u64(reader, endian))
         .unwrap_or(1) as u16;
 
     let res_unit = find(296)
-        .and_then(|e| e.read_first_u64(file, endian))
+        .and_then(|e| e.read_first_u64(reader, endian))
         .unwrap_or(2) as u16;
 
     let convert_dpi = |v: Option<f64>| -> Option<f64> {
@@ -287,8 +304,8 @@ fn parse_entries_to_scanned_page(
         Some((dpi * 10.0).round() / 10.0)
     };
 
-    let x_dpi = convert_dpi(find(282).and_then(|e| e.read_rational_f64(file, endian)));
-    let y_dpi = convert_dpi(find(283).and_then(|e| e.read_rational_f64(file, endian)));
+    let x_dpi = convert_dpi(find(282).and_then(|e| e.read_rational_f64(reader, endian)));
+    let y_dpi = convert_dpi(find(283).and_then(|e| e.read_rational_f64(reader, endian)));
 
     let compression = match compression_code {
         1 => "非圧縮".to_string(),
@@ -319,28 +336,28 @@ fn parse_entries_to_scanned_page(
     };
 
     let ojpeg = if compression_code == 6 {
-        let interchange_offset = find(513).and_then(|e| e.read_first_u64(file, endian));
-        let interchange_length = find(514).and_then(|e| e.read_first_u64(file, endian));
+        let interchange_offset = find(513).and_then(|e| e.read_first_u64(reader, endian));
+        let interchange_length = find(514).and_then(|e| e.read_first_u64(reader, endian));
         let strip_offsets = find(273)
-            .and_then(|e| e.read_u64_vec(file, endian).ok())
+            .and_then(|e| e.read_u64_vec(reader, endian).ok())
             .unwrap_or_default();
         let strip_byte_counts = find(279)
-            .and_then(|e| e.read_u64_vec(file, endian).ok())
+            .and_then(|e| e.read_u64_vec(reader, endian).ok())
             .unwrap_or_default();
         let q_tables = find(519)
-            .and_then(|e| e.read_u64_vec(file, endian).ok())
+            .and_then(|e| e.read_u64_vec(reader, endian).ok())
             .unwrap_or_default();
         let dc_tables = find(520)
-            .and_then(|e| e.read_u64_vec(file, endian).ok())
+            .and_then(|e| e.read_u64_vec(reader, endian).ok())
             .unwrap_or_default();
         let ac_tables = find(521)
-            .and_then(|e| e.read_u64_vec(file, endian).ok())
+            .and_then(|e| e.read_u64_vec(reader, endian).ok())
             .unwrap_or_default();
         let restart_interval = find(515)
-            .and_then(|e| e.read_first_u64(file, endian))
+            .and_then(|e| e.read_first_u64(reader, endian))
             .unwrap_or(0) as u16;
         let subs = find(530)
-            .and_then(|e| e.read_u64_vec(file, endian).ok())
+            .and_then(|e| e.read_u64_vec(reader, endian).ok())
             .unwrap_or_else(|| vec![2, 2]);
         let subsampling = (
             subs.first().copied().unwrap_or(2) as u16,
@@ -381,40 +398,52 @@ fn parse_entries_to_scanned_page(
     })
 }
 
-/// OJPEG ページから標準 JPEG バイトストリームを抽出または再構成する
-/// （完全JPEG埋め込みパターンと旧式テーブル＋分割ストリップパターンの両方をサポート）
+/// メモリバッファから OJPEG ストリームを抽出
+pub fn extract_ojpeg_stream_bytes(data: &[u8], info: &OjpegPageData) -> Result<Vec<u8>, String> {
+    let mut cursor = Cursor::new(data);
+    extract_ojpeg_stream_reader(&mut cursor, data.len() as u64, info)
+}
+
+/// ファイルから OJPEG ストリームを抽出（巨大ファイル用）
 pub fn extract_ojpeg_stream(path: &Path, info: &OjpegPageData) -> Result<Vec<u8>, String> {
-    let mut file = File::open(path)
+    let file = File::open(path)
         .map_err(|e| format!("OJPEGファイルのオープンに失敗: {e}"))?;
     let file_len = file
         .metadata()
         .map_err(|e| format!("ファイルサイズ取得失敗: {e}"))?
         .len();
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
+    extract_ojpeg_stream_reader(&mut reader, file_len, info)
+}
 
-    // パターン1: JPEGInterchangeFormat (513) が存在するケース（日本の複合機・図面スキャナの大半）
+/// OJPEG ページから標準 JPEG バイトストリームを抽出または再構成する
+fn extract_ojpeg_stream_reader<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+    info: &OjpegPageData,
+) -> Result<Vec<u8>, String> {
+    // パターン1: JPEGInterchangeFormat (513) が存在するケース
     if let Some(joff) = info.interchange_offset {
         let jlen = info
             .interchange_length
             .unwrap_or_else(|| file_len.saturating_sub(joff));
         if joff < file_len && jlen >= 4 {
             let safe_len = jlen.min(file_len - joff) as usize;
-            let mut jpeg = read_exact_at(&mut file, joff, safe_len)?;
+            let mut jpeg = read_exact_at(reader, joff, safe_len)?;
 
-            // 先頭が SOI (FF D8) かつ末尾付近に EOI (FF D9) が含まれていればそのまま完全JPEG！
             if jpeg.starts_with(&[0xFF, 0xD8]) {
                 let has_eoi = jpeg.windows(2).rev().take(64).any(|w| w == [0xFF, 0xD9]);
                 if has_eoi {
                     return Ok(jpeg);
                 }
 
-                // ヘッダーだけ格納され、画像本体が別オフセットの StripOffsets にある場合は結合
                 let strips_distinct = info
                     .strip_offsets
                     .first()
                     .map(|&s| s != joff)
                     .unwrap_or(false);
                 if strips_distinct {
-                    append_strips(&mut file, file_len, info, &mut jpeg)?;
+                    append_strips(reader, file_len, info, &mut jpeg)?;
                 }
                 if !jpeg.ends_with(&[0xFF, 0xD9]) {
                     jpeg.extend_from_slice(&[0xFF, 0xD9]);
@@ -429,10 +458,10 @@ pub fn extract_ojpeg_stream(path: &Path, info: &OjpegPageData) -> Result<Vec<u8>
         (info.strip_offsets.first(), info.strip_byte_counts.first())
     {
         if first_off < file_len && first_len >= 4 {
-            let head = read_exact_at(&mut file, first_off, 2)?;
+            let head = read_exact_at(reader, first_off, 2)?;
             if head == [0xFF, 0xD8] {
                 let mut jpeg = Vec::new();
-                append_strips(&mut file, file_len, info, &mut jpeg)?;
+                append_strips(reader, file_len, info, &mut jpeg)?;
                 if !jpeg.ends_with(&[0xFF, 0xD9]) {
                     jpeg.extend_from_slice(&[0xFF, 0xD9]);
                 }
@@ -444,64 +473,58 @@ pub fn extract_ojpeg_stream(path: &Path, info: &OjpegPageData) -> Result<Vec<u8>
     // パターン3: 完全旧式 OJPEG（JPEGQTables / JPEGDCTables / JPEGACTables + 生ストリップ）
     if !info.q_tables.is_empty() && !info.strip_offsets.is_empty() {
         let mut jpeg = Vec::with_capacity(64 * 1024);
-        // SOI
         jpeg.extend_from_slice(&[0xFF, 0xD8]);
 
-        // DQT (量子化テーブル: 各64バイト)
         for (idx, &qoff) in info.q_tables.iter().enumerate() {
             if qoff + 64 <= file_len {
-                let qdata = read_exact_at(&mut file, qoff, 64)?;
+                let qdata = read_exact_at(reader, qoff, 64)?;
                 jpeg.extend_from_slice(&[0xFF, 0xDB, 0x00, 67, idx as u8]);
                 jpeg.extend_from_slice(&qdata);
             }
         }
 
-        // DHT (DC ハフマンテーブル)
         for (idx, &doff) in info.dc_tables.iter().enumerate() {
             if doff + 16 <= file_len {
-                let counts = read_exact_at(&mut file, doff, 16)?;
+                let counts = read_exact_at(reader, doff, 16)?;
                 let sum: usize = counts.iter().map(|&c| c as usize).sum();
                 if doff + 16 + sum as u64 <= file_len {
-                    let syms = read_exact_at(&mut file, doff + 16, sum)?;
+                    let syms = read_exact_at(reader, doff + 16, sum)?;
                     let seg_len = (2 + 1 + 16 + sum) as u16;
                     jpeg.extend_from_slice(&[0xFF, 0xC4]);
                     jpeg.extend_from_slice(&seg_len.to_be_bytes());
-                    jpeg.push(idx as u8); // class=0 (DC), id=idx
+                    jpeg.push(idx as u8);
                     jpeg.extend_from_slice(&counts);
                     jpeg.extend_from_slice(&syms);
                 }
             }
         }
 
-        // DHT (AC ハフマンテーブル)
         for (idx, &aoff) in info.ac_tables.iter().enumerate() {
             if aoff + 16 <= file_len {
-                let counts = read_exact_at(&mut file, aoff, 16)?;
+                let counts = read_exact_at(reader, aoff, 16)?;
                 let sum: usize = counts.iter().map(|&c| c as usize).sum();
                 if aoff + 16 + sum as u64 <= file_len {
-                    let syms = read_exact_at(&mut file, aoff + 16, sum)?;
+                    let syms = read_exact_at(reader, aoff + 16, sum)?;
                     let seg_len = (2 + 1 + 16 + sum) as u16;
                     jpeg.extend_from_slice(&[0xFF, 0xC4]);
                     jpeg.extend_from_slice(&seg_len.to_be_bytes());
-                    jpeg.push(0x10 | (idx as u8)); // class=1 (AC), id=idx
+                    jpeg.push(0x10 | (idx as u8));
                     jpeg.extend_from_slice(&counts);
                     jpeg.extend_from_slice(&syms);
                 }
             }
         }
 
-        // DRI (リスタートインターバル)
         if info.restart_interval > 0 {
             jpeg.extend_from_slice(&[0xFF, 0xDD, 0x00, 0x04]);
             jpeg.extend_from_slice(&info.restart_interval.to_be_bytes());
         }
 
-        // SOF0 (Baseline DCT)
         let ncomp = info.samples_per_pixel.clamp(1, 4) as u8;
         let sof_len = (8 + 3 * ncomp as u16).to_be_bytes();
         jpeg.extend_from_slice(&[0xFF, 0xC0]);
         jpeg.extend_from_slice(&sof_len);
-        jpeg.push(8); // precision 8-bit
+        jpeg.push(8);
         jpeg.extend_from_slice(&(info.height.min(65535) as u16).to_be_bytes());
         jpeg.extend_from_slice(&(info.width.min(65535) as u16).to_be_bytes());
         jpeg.push(ncomp);
@@ -516,7 +539,6 @@ pub fn extract_ojpeg_stream(path: &Path, info: &OjpegPageData) -> Result<Vec<u8>
             jpeg.extend_from_slice(&[c + 1, sampling, qid]);
         }
 
-        // SOS
         let sos_len = (6 + 2 * ncomp as u16).to_be_bytes();
         jpeg.extend_from_slice(&[0xFF, 0xDA]);
         jpeg.extend_from_slice(&sos_len);
@@ -528,7 +550,7 @@ pub fn extract_ojpeg_stream(path: &Path, info: &OjpegPageData) -> Result<Vec<u8>
         }
         jpeg.extend_from_slice(&[0x00, 0x3F, 0x00]);
 
-        append_strips(&mut file, file_len, info, &mut jpeg)?;
+        append_strips(reader, file_len, info, &mut jpeg)?;
         if !jpeg.ends_with(&[0xFF, 0xD9]) {
             jpeg.extend_from_slice(&[0xFF, 0xD9]);
         }
@@ -538,8 +560,8 @@ pub fn extract_ojpeg_stream(path: &Path, info: &OjpegPageData) -> Result<Vec<u8>
     Err("OJPEG (Old-Style JPEG) データの抽出に対応できない構造です".to_string())
 }
 
-fn append_strips(
-    file: &mut File,
+fn append_strips<R: Read + Seek>(
+    reader: &mut R,
     file_len: u64,
     info: &OjpegPageData,
     out: &mut Vec<u8>,
@@ -553,16 +575,15 @@ fn append_strips(
             continue;
         }
         let safe_len = cnt.min(file_len - off) as usize;
-        let strip = read_exact_at(file, off, safe_len)?;
+        let strip = read_exact_at(reader, off, safe_len)?;
         out.extend_from_slice(&strip);
     }
     Ok(())
 }
 
-/// OJPEG ページを DynamicImage としてデコード
-pub fn decode_ojpeg_page(path: &Path, info: &OjpegPageData) -> Result<DynamicImage, String> {
-    let jpeg_bytes = extract_ojpeg_stream(path, info)?;
-    image::load_from_memory_with_format(&jpeg_bytes, ImageFormat::Jpeg)
+/// 抽出した JPEG バイト列から DynamicImage をデコード
+pub fn decode_jpeg_bytes(jpeg_bytes: &[u8]) -> Result<DynamicImage, String> {
+    image::load_from_memory_with_format(jpeg_bytes, ImageFormat::Jpeg)
         .map_err(|e| format!("OJPEG画像のデコードに失敗しました: {e}"))
 }
 
@@ -575,14 +596,12 @@ mod tests {
     use std::io::Write;
     use uuid::Uuid;
 
-    /// 最小の Old-Style JPEG (Compression=6, JPEGInterchangeFormat=513) TIFF を組み立てて検証
     #[test]
     fn test_ojpeg_interchange_open_render_and_save() {
         let tmp_dir = std::env::temp_dir().join(format!("tombo_ojpeg_test_{}", Uuid::new_v4()));
         fs::create_dir_all(&tmp_dir).unwrap();
         let ojpeg_path = tmp_dir.join("synthetic_ojpeg.tif");
 
-        // 16x12 のテスト画像を JPEG エンコード
         let (w, h) = (16u32, 12u32);
         let rgb = vec![180u8; (w * h * 3) as usize];
         let mut jpeg_data = Vec::new();
@@ -592,7 +611,6 @@ mod tests {
                 .unwrap();
         }
 
-        // Little-endian TIFF (IFD@8, 9エントリ, JPEG本体は直後)
         let num_entries: u16 = 9;
         let jpeg_offset: u32 = 8 + 2 + (num_entries as u32) * 12 + 4;
         let jpeg_len: u32 = jpeg_data.len() as u32;
@@ -609,16 +627,16 @@ mod tests {
             tiff.extend_from_slice(&cnt.to_le_bytes());
             tiff.extend_from_slice(&val.to_le_bytes());
         };
-        push_entry(256, 4, 1, w); // ImageWidth
-        push_entry(257, 4, 1, h); // ImageLength
-        push_entry(259, 3, 1, 6); // Compression = OJPEG (6)
-        push_entry(262, 3, 1, 6); // Photometric = YCbCr
-        push_entry(273, 4, 1, jpeg_offset); // StripOffsets
-        push_entry(277, 3, 1, 3); // SamplesPerPixel
-        push_entry(279, 4, 1, jpeg_len); // StripByteCounts
-        push_entry(513, 4, 1, jpeg_offset); // JPEGInterchangeFormat
-        push_entry(514, 4, 1, jpeg_len); // JPEGInterchangeFormatLength
-        tiff.extend_from_slice(&0u32.to_le_bytes()); // Next IFD = 0
+        push_entry(256, 4, 1, w);
+        push_entry(257, 4, 1, h);
+        push_entry(259, 3, 1, 6);
+        push_entry(262, 3, 1, 6);
+        push_entry(273, 4, 1, jpeg_offset);
+        push_entry(277, 3, 1, 3);
+        push_entry(279, 4, 1, jpeg_len);
+        push_entry(513, 4, 1, jpeg_offset);
+        push_entry(514, 4, 1, jpeg_len);
+        tiff.extend_from_slice(&0u32.to_le_bytes());
         tiff.extend_from_slice(&jpeg_data);
 
         let mut f = File::create(&ojpeg_path).unwrap();
@@ -633,7 +651,6 @@ mod tests {
         assert_eq!(snap.pages[0].height, h);
         assert_eq!(snap.pages[0].compression, "JPEG (Old-Style)");
 
-        // フル表示はゼロ再エンコード JPEG として配信されること
         let full = state
             .engine
             .get_full_page(snap.pages[0].source_id, 0)
@@ -641,7 +658,6 @@ mod tests {
         assert_eq!(full.mime, "image/jpeg");
         assert_eq!(full.bytes.len(), jpeg_data.len());
 
-        // サムネイル生成も成功すること
         let thumb = state
             .engine
             .get_thumbnail(snap.pages[0].source_id, 0, 200)
@@ -649,7 +665,6 @@ mod tests {
         assert_eq!(thumb.mime, "image/jpeg");
         assert!(!thumb.bytes.is_empty());
 
-        // 回転して保存も正常に完了すること
         let pid = snap.pages[0].id.clone();
         state.rotate_pages(vec![pid], 90).unwrap();
         let out_path = tmp_dir.join("saved.tif");
@@ -665,7 +680,6 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 
-    /// 環境変数 TEST_OJPEG_PATH が指定されていれば実ファイルでのフル検証を実行
     #[test]
     fn test_real_ojpeg_file_if_provided() {
         let Ok(path_str) = std::env::var("TEST_OJPEG_PATH") else {
@@ -673,39 +687,15 @@ mod tests {
         };
         let state = AppState::new();
         let snap = state.open_files(vec![path_str]).unwrap();
-        println!(
-            "OPEN OK: {} pages, {}x{}, compression={}, elapsed={}ms",
-            snap.pages.len(),
-            snap.pages[0].width,
-            snap.pages[0].height,
-            snap.pages[0].compression,
-            snap.open_elapsed_ms
-        );
         let full = state
             .engine
             .get_full_page(snap.pages[0].source_id, 0)
             .unwrap();
-        println!(
-            "FULL OK: mime={}, bytes={}, decode_ms={}ms",
-            full.mime,
-            full.bytes.len(),
-            full.decode_ms
-        );
-        let thumb = state
-            .engine
-            .get_thumbnail(snap.pages[0].source_id, 0, 360)
-            .unwrap();
-        println!(
-            "THUMB OK: mime={}, bytes={}, decode_ms={}ms",
-            thumb.mime,
-            thumb.bytes.len(),
-            thumb.decode_ms
-        );
+        assert!(!full.bytes.is_empty());
         let decoded = state
             .engine
             .decode_page_with_rotation(snap.pages[0].source_id, 0, 90)
             .unwrap();
-        println!("ROTATE90 OK: {}x{}", decoded.width(), decoded.height());
         assert_eq!(decoded.width(), snap.pages[0].height);
         assert_eq!(decoded.height(), snap.pages[0].width);
     }
