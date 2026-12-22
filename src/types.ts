@@ -67,6 +67,7 @@ export interface PrinterInfo {
 }
 
 export type PrintDuplex = "none" | "long_edge" | "short_edge";
+export type PrintAlignment = "center" | "top_left";
 
 export interface DirectPrintRequest {
   printerName: string;
@@ -74,6 +75,7 @@ export interface DirectPrintRequest {
   paperSize: "A4" | "A3" | "B5" | "Letter";
   orientation: "auto" | "portrait" | "landscape";
   margin: "normal" | "narrow" | "none";
+  alignment: PrintAlignment;
   copies: number;
   duplex: PrintDuplex;
   jobTitle?: string;

@@ -25,6 +25,10 @@ pub struct PrinterInfo {
     pub status: String,
 }
 
+fn default_alignment() -> String {
+    "center".to_string()
+}
+
 /// ダイレクト印刷の実行オプション
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +41,9 @@ pub struct DirectPrintRequest {
     pub orientation: String,
     /// "normal" | "narrow" | "none"
     pub margin: String,
+    /// "center" | "top_left"
+    #[serde(default = "default_alignment")]
+    pub alignment: String,
     pub copies: u32,
     /// "none" | "long_edge" | "short_edge"
     pub duplex: String,
@@ -284,6 +291,7 @@ pub fn build_multipage_pdf(
     paper_size: &str,
     orientation: &str,
     margin: &str,
+    alignment: &str,
     dest_path: &Path,
 ) -> Result<(), String> {
     let prepared: Vec<Result<PreparedPrintImage, String>> = pages
@@ -295,7 +303,7 @@ pub fn build_multipage_pdf(
         images.push(item?);
     }
 
-    write_jpegs_to_pdf(&images, paper_size, orientation, margin, dest_path)
+    write_jpegs_to_pdf(&images, paper_size, orientation, margin, alignment, dest_path)
 }
 
 fn write_jpegs_to_pdf(
@@ -303,6 +311,7 @@ fn write_jpegs_to_pdf(
     paper_size: &str,
     orientation: &str,
     margin: &str,
+    alignment: &str,
     dest_path: &Path,
 ) -> Result<(), String> {
     let file = File::create(dest_path)
@@ -370,8 +379,12 @@ fn write_jpegs_to_pdf(
         let scale = (avail_w / img.width.max(1) as f64).min(avail_h / img.height.max(1) as f64);
         let draw_w = img.width as f64 * scale;
         let draw_h = img.height as f64 * scale;
-        let dx = (pw - draw_w) / 2.0;
-        let dy = (ph - draw_h) / 2.0;
+        // PDF 座標系は左下原点のため、左上寄せ時は上端から余白分下げた位置を算出
+        let (dx, dy) = if alignment == "top_left" {
+            (m_pt, (ph - m_pt - draw_h).max(0.0))
+        } else {
+            ((pw - draw_w) / 2.0, (ph - draw_h) / 2.0)
+        };
 
         // Page object
         offsets[page_obj] = pos;
@@ -437,6 +450,7 @@ fn print_direct_cups(
         &req.paper_size,
         &req.orientation,
         &req.margin,
+        &req.alignment,
         &tmp_pdf,
     )?;
 
@@ -520,6 +534,7 @@ fn print_direct_windows(
             "paperSize": req.paper_size,
             "orientation": req.orientation,
             "margin": req.margin,
+            "alignment": req.alignment,
             "copies": copies,
             "duplex": req.duplex,
             "files": img_paths,
@@ -573,7 +588,8 @@ $doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins($m
 $script:files = @($job.files)
 $script:idx = 0
 $script:orientMode = [string]$job.orientation
-$script:marginMode = [string]$job.margin
+$script:marginHundredths = [double]$marginHundredths
+$script:alignMode = if ($job.alignment) { [string]$job.alignment } else { 'center' }
 
 $doc.add_QueryPageSettings({
     param($sender, $e)
@@ -598,19 +614,69 @@ $doc.add_PrintPage({
     $file = $script:files[$script:idx]
     $img = [System.Drawing.Image]::FromFile($file)
     try {
-        $bounds = if ($script:marginMode -eq 'none') { $e.PageBounds } else { $e.MarginBounds }
-        $scaleX = [double]$bounds.Width / [double]$img.Width
-        $scaleY = [double]$bounds.Height / [double]$img.Height
-        $scale = [Math]::Min($scaleX, $scaleY)
-        $w = [int][Math]::Round($img.Width * $scale)
-        $h = [int][Math]::Round($img.Height * $scale)
-        $x = $bounds.Left + [int][Math]::Floor(($bounds.Width - $w) / 2.0)
-        $y = $bounds.Top + [int][Math]::Floor(($bounds.Height - $h) / 2.0)
+        # 物理用紙サイズとハードマージン（1/100インチ単位）
+        $pageW = [double]$e.PageBounds.Width
+        $pageH = [double]$e.PageBounds.Height
+        $hardX = [double]$e.PageSettings.HardMarginX
+        $hardY = [double]$e.PageSettings.HardMarginY
+
+        # PrintableArea は縦向き基準で返る仕様のため横向き時は幅・高さを入れ替える
+        $paW = [double]$e.PageSettings.PrintableArea.Width
+        $paH = [double]$e.PageSettings.PrintableArea.Height
+        if ($e.PageSettings.Landscape -and $paW -lt $paH) {
+            $tmp = $paW
+            $paW = $paH
+            $paH = $tmp
+        }
+        if ($paW -le 0 -or $paH -le 0) {
+            $paW = [Math]::Max(10.0, $pageW - $hardX * 2.0)
+            $paH = [Math]::Max(10.0, $pageH - $hardY * 2.0)
+        }
+
+        $pLeft = $hardX
+        $pTop = $hardY
+        $pRight = [Math]::Min($pageW, $hardX + $paW)
+        $pBottom = [Math]::Min($pageH, $hardY + $paH)
+        $m = $script:marginHundredths
+
+        if ($script:alignMode -eq 'top_left') {
+            $left = [Math]::Max($m, $pLeft)
+            $top = [Math]::Max($m, $pTop)
+            $right = [Math]::Min($pageW - $m, $pRight)
+            $bottom = [Math]::Min($pageH - $m, $pBottom)
+            $availW = [Math]::Max(10.0, $right - $left)
+            $availH = [Math]::Max(10.0, $bottom - $top)
+            $scale = [Math]::Min($availW / [double]$img.Width, $availH / [double]$img.Height)
+            $drawW = [double]$img.Width * $scale
+            $drawH = [double]$img.Height * $scale
+            $physX = $left
+            $physY = $top
+        } else {
+            # 中央寄せ: 物理用紙の真の中央に配置しつつ、ハードマージン外へのはみ出しを防ぐ対称余白を確保
+            $leftPad = [Math]::Max($m, $pLeft)
+            $rightPad = [Math]::Max($m, $pageW - $pRight)
+            $topPad = [Math]::Max($m, $pTop)
+            $bottomPad = [Math]::Max($m, $pageH - $pBottom)
+            $symX = [Math]::Max($leftPad, $rightPad)
+            $symY = [Math]::Max($topPad, $bottomPad)
+            $availW = [Math]::Max(10.0, $pageW - $symX * 2.0)
+            $availH = [Math]::Max(10.0, $pageH - $symY * 2.0)
+            $scale = [Math]::Min($availW / [double]$img.Width, $availH / [double]$img.Height)
+            $drawW = [double]$img.Width * $scale
+            $drawH = [double]$img.Height * $scale
+            $physX = ($pageW - $drawW) / 2.0
+            $physY = ($pageH - $drawH) / 2.0
+        }
+
+        # OriginAtMargins=$false では Graphics の (0,0) が印刷可能領域の左上になるため HardMargin を補正
+        $drawX = [float]($physX - $hardX)
+        $drawY = [float]($physY - $hardY)
+        $destRect = New-Object System.Drawing.RectangleF($drawX, $drawY, [float]$drawW, [float]$drawH)
 
         $e.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
         $e.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
         $e.Graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-        $e.Graphics.DrawImage($img, (New-Object System.Drawing.Rectangle($x, $y, $w, $h)))
+        $e.Graphics.DrawImage($img, $destRect)
     } finally {
         $img.Dispose()
     }
@@ -668,7 +734,8 @@ mod tests {
         let tmp_dir = std::env::temp_dir().join(format!("tombo_pdf_test_{}", Uuid::new_v4()));
         fs::create_dir_all(&tmp_dir).unwrap();
         let tif_path = tmp_dir.join("sample.tif");
-        let pdf_path = tmp_dir.join("out.pdf");
+        let pdf_center = tmp_dir.join("out_center.pdf");
+        let pdf_top_left = tmp_dir.join("out_top_left.pdf");
 
         generate_sample_multipage_tiff(&tif_path, 3).unwrap();
         let state = AppState::new();
@@ -676,14 +743,40 @@ mod tests {
             .open_files(vec![tif_path.to_string_lossy().into_owned()])
             .unwrap();
 
-        build_multipage_pdf(&state.engine, &snap.pages, "A4", "auto", "normal", &pdf_path)
-            .expect("マルチページPDF生成に成功すること");
+        build_multipage_pdf(
+            &state.engine,
+            &snap.pages,
+            "A4",
+            "landscape",
+            "normal",
+            "center",
+            &pdf_center,
+        )
+        .expect("中央寄せマルチページPDF生成に成功すること");
 
-        let bytes = fs::read(&pdf_path).unwrap();
-        assert!(bytes.starts_with(b"%PDF-1.4\n"));
-        let text = String::from_utf8_lossy(&bytes);
-        assert!(text.contains("/Count 3"));
-        assert!(text.contains("%%EOF"));
+        build_multipage_pdf(
+            &state.engine,
+            &snap.pages,
+            "A4",
+            "landscape",
+            "normal",
+            "top_left",
+            &pdf_top_left,
+        )
+        .expect("左上寄せマルチページPDF生成に成功すること");
+
+        let bytes_center = fs::read(&pdf_center).unwrap();
+        let bytes_top_left = fs::read(&pdf_top_left).unwrap();
+        assert!(bytes_center.starts_with(b"%PDF-1.4\n"));
+        assert!(bytes_top_left.starts_with(b"%PDF-1.4\n"));
+        let text_center = String::from_utf8_lossy(&bytes_center);
+        let text_top_left = String::from_utf8_lossy(&bytes_top_left);
+        assert!(text_center.contains("/Count 3"));
+        assert!(text_center.contains("%%EOF"));
+        assert!(text_top_left.contains("/Count 3"));
+        // 縦長サンプル画像を横長用紙に配置したとき、中央寄せと左上寄せで描画座標が異なること
+        assert_ne!(bytes_center, bytes_top_left);
+        assert!(text_top_left.contains(" 28.35 "));
 
         // プリンタ一覧取得もクラッシュせず完了すること（0台環境でも Ok）
         let _ = list_printers().expect("list_printers はエラーにならないこと");

@@ -5,6 +5,7 @@ import type {
   DirectPrintResult,
   DocumentSnapshot,
   PageItem,
+  PrintAlignment,
   PrintDuplex,
   PrinterInfo,
 } from "../types";
@@ -22,6 +23,7 @@ export interface PreparedPrintJob {
   paperSize: PaperSize;
   orientation: "portrait" | "landscape";
   margin: PrintMargin;
+  alignment: PrintAlignment;
   showPageNumber: boolean;
 }
 
@@ -35,6 +37,7 @@ interface PrintModalProps {
 }
 
 const LAST_PRINTER_KEY = "tomboviewer-last-printer";
+const LAST_ALIGNMENT_KEY = "tomboviewer-print-alignment";
 
 const PAPER_SIZES: { value: PaperSize; label: string; mm: string }[] = [
   { value: "A4", label: "A4", mm: "210 × 297 mm" },
@@ -78,9 +81,27 @@ export const PrintModal: React.FC<PrintModalProps> = ({
   const [paperSize, setPaperSize] = useState<PaperSize>("A4");
   const [orientation, setOrientation] = useState<PaperOrientation>("auto");
   const [margin, setMargin] = useState<PrintMargin>("normal");
+  const [alignment, setAlignment] = useState<PrintAlignment>(() => {
+    try {
+      const saved = localStorage.getItem(LAST_ALIGNMENT_KEY);
+      if (saved === "center" || saved === "top_left") return saved;
+    } catch {
+      // ignore
+    }
+    return "center";
+  });
   const [copies, setCopies] = useState(1);
   const [duplex, setDuplex] = useState<PrintDuplex>("none");
   const [showPageNumber, setShowPageNumber] = useState(false);
+
+  const updateAlignment = useCallback((next: PrintAlignment) => {
+    setAlignment(next);
+    try {
+      localStorage.setItem(LAST_ALIGNMENT_KEY, next);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   // プリンタ一覧
   const [printers, setPrinters] = useState<PrinterInfo[]>([]);
@@ -159,6 +180,7 @@ export const PrintModal: React.FC<PrintModalProps> = ({
         paperSize,
         orientation,
         margin,
+        alignment,
         copies: Math.max(1, Math.min(99, copies)),
         duplex,
         jobTitle: doc.fileName ?? "TomboViewer",
@@ -234,6 +256,7 @@ export const PrintModal: React.FC<PrintModalProps> = ({
         paperSize,
         orientation: resolvedOrient,
         margin,
+        alignment,
         showPageNumber,
       });
       onClose();
@@ -397,7 +420,13 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                       <div
                         className={`w-14 ${
                           boxLandscape ? "h-11" : "h-18"
-                        } bg-white rounded-xs shadow flex items-center justify-center overflow-hidden p-1`}
+                        } bg-white rounded-xs shadow flex ${
+                          alignment === "center"
+                            ? "items-center justify-center"
+                            : "items-start justify-start"
+                        } overflow-hidden ${
+                          margin === "none" ? "p-0" : margin === "narrow" ? "p-0.5" : "p-1.5"
+                        }`}
                       >
                         <img
                           src={getThumbImageUrl(page.sourceId, page.sourcePageIndex, 160)}
@@ -507,7 +536,25 @@ export const PrintModal: React.FC<PrintModalProps> = ({
                 </div>
               </div>
 
-              <label className="flex items-center gap-2 text-xs text-zinc-400 cursor-pointer select-none pt-1">
+              <div>
+                <div className="text-xs font-medium text-zinc-300 mb-1.5">配置</div>
+                <div className="grid grid-cols-2 gap-1">
+                  <OptionChip
+                    active={alignment === "center"}
+                    onClick={() => updateAlignment("center")}
+                  >
+                    中央寄せ
+                  </OptionChip>
+                  <OptionChip
+                    active={alignment === "top_left"}
+                    onClick={() => updateAlignment("top_left")}
+                  >
+                    左上寄せ
+                  </OptionChip>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-zinc-400 cursor-pointer select-none pt-0.5">
                 <input
                   type="checkbox"
                   checked={showPageNumber}
@@ -619,6 +666,8 @@ export const PrintSheet: React.FC<{ job: PreparedPrintJob | null }> = ({ job }) 
                 ? "10mm"
                 : "12mm"
               : padMm,
+            alignItems: job.alignment === "center" ? "center" : "flex-start",
+            justifyContent: job.alignment === "center" ? "center" : "flex-start",
           }}
         >
           <img src={p.blobUrl} alt={`Page ${p.pageNumber}`} />
