@@ -105,7 +105,7 @@ export default function App() {
   const [activePrintJob, setActivePrintJob] = useState<PreparedPrintJob | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
-  const [appVersion, setAppVersion] = useState("1.3.1");
+  const [appVersion, setAppVersion] = useState("1.4.0");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);

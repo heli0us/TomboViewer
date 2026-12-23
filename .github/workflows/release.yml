@@ -17,9 +17,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
-            target: aarch64-apple-darwin
-            args: --target aarch64-apple-darwin
           - platform: windows-latest
             target: x86_64-pc-windows-msvc
             args: ""
@@ -60,7 +57,6 @@ jobs:
             ## TomboViewer v__VERSION__
 
             ### ダウンロード
-            - **macOS (Apple Silicon)**: `*_aarch64.dmg`
             - **Windows (64-bit)**: `*_x64-setup.exe` / `*_x64_en-US.msi`
 
             アプリ内からの自動アップデートにも対応しています（`latest.json` 配信）。
